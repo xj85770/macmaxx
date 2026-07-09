@@ -15,8 +15,10 @@ from macmaxx.bench import (
 )
 from macmaxx.board import build_leaderboard
 from macmaxx.ceiling import print_ceiling_human, run_ceiling
+from macmaxx.econ import EconNoBenchError, print_econ_human, run_econ
 from macmaxx.hardware import detect_hardware
 from macmaxx.kvsweep import parse_levels, print_kv_sweep_human, run_kv_sweep
+from macmaxx.skill import SkillInstallError, install_skill, skill_markdown
 from macmaxx.sstream import print_sstream_human, run_sstream
 
 
@@ -135,13 +137,43 @@ def build_parser() -> argparse.ArgumentParser:
     kv_sweep.add_argument("-n", "--iterations", type=int, default=2, help="timed iterations")
     kv_sweep.set_defaults(handler=_handle_kv_sweep)
 
-    for name, iteration in (("econ", 3), ("skill", 3)):
-        stub = subparsers.add_parser(
-            name,
-            parents=[json_parent],
-            help=f"iteration-{iteration} stub",
-        )
-        stub.set_defaults(handler=_stub_handler(name, iteration))
+    econ = subparsers.add_parser(
+        "econ",
+        parents=[json_parent],
+        help="compare projected local token cost with cloud reference prices",
+    )
+    econ.add_argument(
+        "--model",
+        required=True,
+        help="local path or already-cached Hugging Face model id",
+    )
+    econ.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    econ.add_argument(
+        "--power-w",
+        type=float,
+        default=45.0,
+        help="assumed active power in watts for projected local energy/token",
+    )
+    econ.add_argument(
+        "--kwh-cost",
+        type=float,
+        default=0.20,
+        help="assumed electricity price in USD/kWh",
+    )
+    econ.set_defaults(handler=_handle_econ)
+
+    skill = subparsers.add_parser("skill", help="print or install the macmaxx agent skill")
+    skill_subparsers = skill.add_subparsers(dest="skill_command")
+    skill_print = skill_subparsers.add_parser("print", help="print the macmaxx SKILL.md")
+    skill_print.set_defaults(handler=_handle_skill_print)
+    skill_install = skill_subparsers.add_parser("install", help="install the macmaxx SKILL.md")
+    skill_install.add_argument(
+        "--dir",
+        default=None,
+        help="skills directory; defaults to ~/.claude/skills",
+    )
+    skill_install.set_defaults(handler=_handle_skill_install)
+    skill.set_defaults(handler=_handle_skill_missing)
 
     return parser
 
@@ -266,10 +298,45 @@ def _handle_kv_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
-def _stub_handler(name: str, iteration: int) -> Callable[[argparse.Namespace], int]:
-    def handler(args: argparse.Namespace) -> int:
-        del args
-        print(f"{name}: not implemented until iter {iteration}")
+def _handle_econ(args: argparse.Namespace) -> int:
+    try:
+        result = run_econ(
+            model=args.model,
+            backend=args.backend,
+            power_w=args.power_w,
+            kwh_cost=args.kwh_cost,
+        )
+    except EconNoBenchError as exc:
+        print(str(exc), file=sys.stderr)
         return 2
+    except Exception as exc:
+        print(f"econ failed: {exc}", file=sys.stderr)
+        return 1
 
-    return handler
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(print_econ_human(result))
+    return 0
+
+
+def _handle_skill_print(args: argparse.Namespace) -> int:
+    del args
+    print(skill_markdown())
+    return 0
+
+
+def _handle_skill_install(args: argparse.Namespace) -> int:
+    try:
+        path = install_skill(args.dir)
+    except SkillInstallError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(path)
+    return 0
+
+
+def _handle_skill_missing(args: argparse.Namespace) -> int:
+    del args
+    print("skill: choose one of: print, install", file=sys.stderr)
+    return 2

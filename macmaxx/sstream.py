@@ -238,15 +238,23 @@ def run_sstream(
         routed_gb=streaming_model.streamed_gb_per_token,
         bw_gbps=nvme.bandwidth.value,
     )
-    ceiling_source = (
-        "projected: derived from NVMe bw and proportional streamed GB/token via "
-        "physics-floor.py; gate for banked t/s is measured streamed GB/token from a "
-        "real streaming run"
-    )
+    stream_ceiling_trust: Trust = "suspect" if nvme.bandwidth.trust == "suspect" else "projected"
+    if stream_ceiling_trust == "suspect":
+        ceiling_source = (
+            "suspect: derived from suspect NVMe bw and proportional streamed GB/token via "
+            f"physics-floor.py; {nvme.bandwidth.source}; gate for banked t/s is measured "
+            "streamed GB/token from a real streaming run"
+        )
+    else:
+        ceiling_source = (
+            "projected: derived from NVMe bw and proportional streamed GB/token via "
+            "physics-floor.py; gate for banked t/s is measured streamed GB/token from a "
+            "real streaming run"
+        )
     stream_ceiling = TaggedNumber(
         physics.ceiling_tps,
         "tok/s",
-        "projected",
+        stream_ceiling_trust,
         ceiling_source,
     )
     return SStreamResult(
@@ -460,12 +468,18 @@ def build_inverse_table(
     targets_tps: tuple[float, ...] = INVERSE_TARGET_TPS,
 ) -> tuple[InverseStreamRow, ...]:
     rows: list[InverseStreamRow] = []
-    trust: Trust = "banked" if nvme_bw.trust == "banked" else "projected"
-    source = (
-        "banked: max streamed GB/token = measured NVMe GB/s / target tok/s"
-        if trust == "banked"
-        else "projected: max streamed GB/token = NVMe GB/s / target tok/s"
-    )
+    if nvme_bw.trust == "banked":
+        trust: Trust = "banked"
+        source = "banked: max streamed GB/token = measured NVMe GB/s / target tok/s"
+    elif nvme_bw.trust == "suspect":
+        trust = "suspect"
+        source = (
+            "suspect: max streamed GB/token = suspect NVMe GB/s / target tok/s; "
+            f"{nvme_bw.source}"
+        )
+    else:
+        trust = "projected"
+        source = "projected: max streamed GB/token = NVMe GB/s / target tok/s"
     for target in targets_tps:
         if target <= 0:
             raise SStreamError("inverse target tok/s must be greater than 0")

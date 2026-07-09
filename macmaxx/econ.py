@@ -13,7 +13,7 @@ LOCAL_COST_SOURCE_TEMPLATE = (
 )
 KWH_COST_SOURCE = "assumed electricity price; user-editable, not measured by macmaxx"
 CLOUD_RATE_SOURCE = (
-    "REFERENCE ONLY: published list price as-of 2026-07 \u2014 VERIFY, not measured"
+    "REFERENCE ONLY: placeholder list prices \u2014 EDIT/VERIFY before use"
 )
 
 # User-editable reference OUTPUT token prices, in USD per 1M output tokens.

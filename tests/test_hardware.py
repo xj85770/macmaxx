@@ -23,3 +23,14 @@ def test_parse_system_profiler_m5_core_labels() -> None:
     assert profile.efficiency_cores.value == 6
     assert profile.efficiency_cores.note == "system_profiler labels these cores as Super"
     assert profile.memory_bandwidth_gbps.source == "projected"
+
+
+def test_parse_system_profiler_tags_detection_failure_as_suspect() -> None:
+    profile = parse_system_profiler("")
+
+    assert profile.chip.value == "unknown"
+    assert profile.chip.source == "detection failed"
+    assert profile.chip.trust == "suspect"
+    assert profile.ram_gb.value == 0.0
+    assert profile.ram_gb.source == "detection failed"
+    assert profile.ram_gb.trust == "suspect"

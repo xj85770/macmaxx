@@ -15,9 +15,12 @@ from macmaxx.backends.ollama import OllamaBackend
 from macmaxx.hardware import HardwareProfile, detect_hardware
 from macmaxx.trust import Trust
 
-_TTFT_DERIVED_SOURCE = "derived: prompt_tokens/prefill_tps (not observed first-token wall time)"
+_TTFT_DERIVED_SOURCE = (
+    "derived: prompt_tokens/prefill_tps (not observed first-token wall time); "
+    "gate: streamed first-token timestamp"
+)
 _OLLAMA_TTFT_DERIVED_SOURCE = (
-    "derived: (load_duration + prompt_eval_duration) from Ollama generate response"
+    "observed: (load_duration + prompt_eval_duration) from Ollama generate response"
 )
 _PEAK_MEMORY_SOURCE = "mlx get_peak_memory via --verbose (per-process)"
 _OLLAMA_PEAK_MEMORY_SOURCE = "ollama does not report peak wired memory"
@@ -74,10 +77,6 @@ def runs_root() -> Path:
 
 def default_run_dir() -> Path:
     return runs_root() / "macmaxx"
-
-
-RUNS_ROOT = runs_root()
-RUN_DIR = default_run_dir()
 
 
 def summarize_values(values: list[float]) -> MetricStats:
@@ -218,6 +217,7 @@ def build_result_payload(
                 "ms",
                 source=_ttft_source_for_backend(backend_name),
                 method=_ttft_source_for_backend(backend_name),
+                trust=_ttft_trust_for_backend(backend_name),
             ),
             "peak_wired_mem_gb": _stats_to_payload(
                 peak_stats,
@@ -341,7 +341,7 @@ def _sample_to_payload(sample: BenchSample, backend_name: str) -> dict[str, Any]
         "ttft_ms": _tagged_number(
             sample.ttft_ms,
             "ms",
-            "banked",
+            _ttft_trust_for_backend(backend_name),
             _ttft_source_for_backend(backend_name),
         ),
         "peak_wired_mem_gb": _tagged_number(
@@ -365,6 +365,12 @@ def _ttft_source_for_backend(backend_name: str) -> str:
     if backend_name == "ollama":
         return _OLLAMA_TTFT_DERIVED_SOURCE
     return _TTFT_DERIVED_SOURCE
+
+
+def _ttft_trust_for_backend(backend_name: str) -> Trust:
+    if backend_name == "ollama":
+        return "banked"
+    return "projected"
 
 
 def _peak_memory_source_for_backend(backend_name: str) -> str:

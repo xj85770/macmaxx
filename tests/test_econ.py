@@ -40,7 +40,10 @@ def test_run_econ_uses_latest_matching_bench_and_tags_costs(tmp_path: Path) -> N
     cloud = payload["cloud"][0]
     assert cloud["usd_per_1m_output_tokens"]["trust"] == "reference"
     assert cloud["usd_per_1m_output_tokens"]["trust"] != "banked"
-    assert "VERIFY, not measured" in cloud["usd_per_1m_output_tokens"]["source"]
+    assert (
+        cloud["usd_per_1m_output_tokens"]["source"]
+        == "REFERENCE ONLY: placeholder list prices \u2014 EDIT/VERIFY before use"
+    )
     assert cloud["local_is_x_cheaper"]["value"] == pytest.approx(10.0)
     assert cloud["local_is_x_cheaper"]["trust"] == "projected"
     assert (

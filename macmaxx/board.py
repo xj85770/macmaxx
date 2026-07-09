@@ -8,8 +8,6 @@ from typing import Any, cast
 from macmaxx.bench import default_run_dir, infer_quant, runs_root
 from macmaxx.trust import Trust
 
-RUNS_ROOT = runs_root()
-LEADERBOARD_PATH = default_run_dir() / "leaderboard.md"
 _DENIED_JSON_FILENAMES = {
     "tokenizer.json",
     "tokenizer_config.json",
@@ -158,7 +156,7 @@ def _row_from_macmaxx(data: dict[str, Any], path: Path) -> LeaderboardRow | None
     backend = str(data.get("backend", "unknown"))
     quant = str(data.get("quant") or infer_quant(model))
     box = str(data.get("box", "unknown"))
-    trust = _normalize_trust(str(data.get("trust", "banked")))
+    trust = _macmaxx_trust_for_path(path)
     energy = _metric_p50_with_trust(metrics.get("energy_j_per_token"))
     return LeaderboardRow(
         model=model,
@@ -213,6 +211,17 @@ def _best_rows(rows: list[LeaderboardRow]) -> list[LeaderboardRow]:
         if current is None or row.decode_tps > current.decode_tps:
             by_key[key] = row
     return list(by_key.values())
+
+
+def _macmaxx_trust_for_path(path: Path) -> Trust:
+    output_dir = (runs_root() / "macmaxx").resolve()
+    try:
+        resolved_path = path.resolve()
+    except OSError:
+        return "foreign-unverified"
+    if resolved_path.is_relative_to(output_dir):
+        return "banked"
+    return "foreign-unverified"
 
 
 def _metric_p50(value: Any) -> float | None:

@@ -41,6 +41,10 @@ WORD_COUNT_SOURCE = (
     "split() word-count proxy over varied-word bank; gate: exact token count via tokenizer"
 )
 WORD_COUNT_PROXY_UNIT = "tokens (word-count proxy)"
+MLX_TTFT_SOURCE_NOTE = (
+    "derived: prompt_tokens/prefill_tps (not observed first-token wall time); "
+    "gate: streamed first-token timestamp"
+)
 _PROMPT_PREFIX = "Context:"
 _PROMPT_SUFFIX = "Task: answer with one concise sentence about this context."
 
@@ -411,10 +415,11 @@ def run_kv_sweep(
 
     _attach_degradation(points)
     has_tokenizer = _all_context_counts_are_banked(points)
+    fully_banked = _all_points_are_fully_banked(points)
 
     payload = {
         "schema": "macmaxx.kvsweep.v1",
-        "trust": "banked",
+        "trust": "banked" if fully_banked else "projected",
         "backend": backend.name,
         "model": model,
         "config": {
@@ -555,6 +560,7 @@ def _ok_point(
     decode = _required_stats(stats, "decode_tps")
     prefill_tag = _prefill_tag(backend_name)
     source = f"p50 over backend decode calls; {prefill_tag}; varied-word bank"
+    ttft_source = _ttft_source_for_backend(backend_name, source)
     return {
         "ctx_tokens_approx": _tagged_number(
             context.token_value,
@@ -580,7 +586,12 @@ def _ok_point(
             "measured_tps_note": _measured_tps_note(backend_name),
         },
         "prefill_tps": _tagged_number(prefill.p50, "tok/s", "banked", source),
-        "ttft_ms": _tagged_number(ttft.p50, "ms", "banked", source),
+        "ttft_ms": _tagged_number(
+            ttft.p50,
+            "ms",
+            _ttft_trust_for_backend(backend_name),
+            ttft_source,
+        ),
         "decode_tps": _tagged_number(decode.p50, "tok/s", "banked", source),
         "sample_count": _tagged_number(len(samples), "samples", "banked", "backend decode calls"),
         "samples": [_sample_payload(sample, prefill_tag) for sample in samples],
@@ -658,7 +669,8 @@ def _ratio(point: dict[str, Any], baseline: dict[str, Any], metric: str) -> dict
         ratio = None
     else:
         ratio = value / baseline_value
-    return _tagged_number(ratio, "ratio", "banked", "relative to first successful context level")
+    trust = _combined_trust(point[metric]["trust"], baseline[metric]["trust"])
+    return _tagged_number(ratio, "ratio", trust, "relative to first successful context level")
 
 
 def _measure_context(backend: Backend, model: str, prompt: str) -> ContextMeasurement:
@@ -737,6 +749,47 @@ def _all_context_counts_are_banked(points: list[dict[str, Any]]) -> bool:
     return all(point["ctx_tokens_approx"]["trust"] == "banked" for point in points)
 
 
+def _all_points_are_fully_banked(points: list[dict[str, Any]]) -> bool:
+    return all(_point_is_fully_banked(point) for point in points)
+
+
+def _point_is_fully_banked(point: dict[str, Any]) -> bool:
+    if point["status"] != "ok":
+        return False
+    tagged_fields = (
+        "ctx_tokens_approx",
+        "prompt_word_count",
+        "prefill_tps",
+        "ttft_ms",
+        "decode_tps",
+        "sample_count",
+    )
+    if any(point[field]["trust"] != "banked" for field in tagged_fields):
+        return False
+    samples = point.get("samples")
+    if not isinstance(samples, list):
+        return False
+    return all(_sample_is_fully_banked(sample) for sample in samples)
+
+
+def _sample_is_fully_banked(sample: Any) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    tagged_fields = ("prefill_tps", "ttft_ms", "decode_tps", "n_predict")
+    return all(
+        isinstance(sample.get(field), dict) and sample[field].get("trust") == "banked"
+        for field in tagged_fields
+    )
+
+
+def _combined_trust(*values: Any) -> Trust:
+    if any(value == "suspect" for value in values):
+        return "suspect"
+    if all(value == "banked" for value in values):
+        return "banked"
+    return "projected"
+
+
 def _prompt_seed_for_iteration(backend_name: str, level: int, iteration: int) -> int:
     if backend_name == "mlx":
         return level
@@ -757,12 +810,31 @@ def _measured_tps_note(backend_name: str) -> str:
 
 def _sample_payload(sample: BenchSample, prefill_tag: str) -> dict[str, Any]:
     source = f"backend decode call; {prefill_tag}; varied-word bank"
+    backend_name = "mlx" if prefill_tag == COLD_PREFILL_TAG else "server"
+    ttft_source = _ttft_source_for_backend(backend_name, source)
     return {
         "prefill_tps": _tagged_number(sample.prefill_tps, "tok/s", "banked", source),
-        "ttft_ms": _tagged_number(sample.ttft_ms, "ms", "banked", source),
+        "ttft_ms": _tagged_number(
+            sample.ttft_ms,
+            "ms",
+            _ttft_trust_for_backend(backend_name),
+            ttft_source,
+        ),
         "decode_tps": _tagged_number(sample.decode_tps, "tok/s", "banked", source),
         "n_predict": _tagged_number(sample.n_predict, "tokens", "banked", "input"),
     }
+
+
+def _ttft_trust_for_backend(backend_name: str) -> Trust:
+    if backend_name == "mlx":
+        return "projected"
+    return "banked"
+
+
+def _ttft_source_for_backend(backend_name: str, source: str) -> str:
+    if backend_name == "mlx":
+        return f"{MLX_TTFT_SOURCE_NOTE}; {source}"
+    return source
 
 
 def _required_stats(stats: dict[str, MetricStats | None], metric: str) -> MetricStats:

@@ -100,6 +100,39 @@ def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
     assert measured.stream_ceiling_tps.trust == "projected"
 
 
+def test_suspect_nvme_bandwidth_taints_stream_ceiling_and_inverse_table(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    suspect_source = sstream.NVME_CACHE_CONTAMINATED_SOURCE
+    monkeypatch.setattr(sstream, "analyze_model", lambda *args, **kwargs: _model_read(tmp_path))
+    monkeypatch.setattr(
+        sstream,
+        "run_physics_floor",
+        lambda **kwargs: PhysicsResult(12.3, "Physics CEILING = 12.3 t/s max"),
+    )
+    monkeypatch.setattr(
+        sstream,
+        "measure_nvme_read_bandwidth",
+        lambda path, **kwargs: NvmeReadMeasurement(
+            20.0,
+            path,
+            100,
+            1.0,
+            suspect_source,
+            trust="suspect",
+        ),
+    )
+
+    result = run_sstream("model", ram_gb=50.0, measure_nvme=True, nvme_path=str(tmp_path))
+
+    assert result.stream_ceiling_tps is not None
+    assert result.stream_ceiling_tps.trust == "suspect"
+    assert "cache-contaminated: >15 GB/s" in result.stream_ceiling_tps.source
+    assert result.inverse_table[0].streamable_gb_per_token.trust == "suspect"
+    assert "cache-contaminated: >15 GB/s" in result.inverse_table[0].streamable_gb_per_token.source
+
+
 def test_nvme_measurement_over_physical_ceiling_is_suspect(
     tmp_path: Path,
     monkeypatch,

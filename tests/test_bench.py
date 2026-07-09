@@ -42,7 +42,8 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
             _sample(10.0),
             _sample(20.0),
             _sample(30.0),
-        ]
+        ],
+        name="mlx",
     )
     result = run_bench(
         backend=backend,
@@ -59,8 +60,10 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
     assert result.payload["metrics"]["decode_tps"]["p50"]["trust"] == "banked"
     assert (
         result.payload["metrics"]["ttft_ms"]["method"]
-        == "derived: prompt_tokens/prefill_tps (not observed first-token wall time)"
+        == "derived: prompt_tokens/prefill_tps (not observed first-token wall time); "
+        "gate: streamed first-token timestamp"
     )
+    assert result.payload["metrics"]["ttft_ms"]["p50"]["trust"] == "projected"
     assert (
         result.payload["metrics"]["peak_wired_mem_gb"]["method"]
         == "mlx get_peak_memory via --verbose (per-process)"
@@ -76,6 +79,7 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
     assert result.payload["config"]["n_predict"]["value"] == 8
     assert len(result.payload["samples"]) == 3
     assert result.payload["samples"][0]["decode_tps"]["value"] == 10.0
+    assert result.payload["samples"][0]["ttft_ms"]["trust"] == "projected"
 
 
 def test_run_bench_varies_server_prompts_and_marks_prefill_cache_suspect(
@@ -112,6 +116,8 @@ def test_run_bench_varies_server_prompts_and_marks_prefill_cache_suspect(
         result.payload["samples"][0]["prefill_tps"]["source"]
         == "timed bench samples; warm-prefill [cache-suspect]"
     )
+    assert result.payload["metrics"]["ttft_ms"]["p50"]["trust"] == "banked"
+    assert result.payload["samples"][0]["ttft_ms"]["trust"] == "banked"
 
 
 def _sample(decode_tps: float) -> BenchSample:

@@ -85,6 +85,7 @@ def test_run_kv_sweep_aggregates_curve_and_carries_honesty_tags(tmp_path: Path) 
     assert result.path == tmp_path / "kvsweep-mock-model-mlx-123.json"
     assert result.path.exists()
     payload = json.loads(result.path.read_text())
+    assert payload["trust"] == "projected"
     assert payload["honesty"]["projected_warm_note"] == PROJECTED_WARM_NOTE
     assert "cache-warm speed is NOT measured" in payload["honesty"]["measured_tps_note"]
 
@@ -92,6 +93,8 @@ def test_run_kv_sweep_aggregates_curve_and_carries_honesty_tags(tmp_path: Path) 
     assert first["status"] == "ok"
     assert first["prefill_tps"]["value"] == 90.0
     assert first["ttft_ms"]["value"] == 11.0
+    assert first["ttft_ms"]["trust"] == "projected"
+    assert first["samples"][0]["ttft_ms"]["trust"] == "projected"
     assert first["decode_tps"]["value"] == 30.0
     assert first["honesty"]["prefill_tag"] == COLD_PREFILL_TAG
     assert first["prefill_tps"]["source"].endswith("varied-word bank")
@@ -121,11 +124,13 @@ def test_run_kv_sweep_varies_server_prompts_and_marks_cache_suspect(tmp_path: Pa
     )
 
     point = result.payload["points"][0]
+    assert result.payload["trust"] == "projected"
     assert backend.prompt_lengths == [64, 64]
     assert len(set(backend.prompts)) == 2
     assert result.payload["honesty"]["cold_prefill_tag"] == SERVER_PREFILL_TAG
     assert point["honesty"]["prefill_tag"] == SERVER_PREFILL_TAG
     assert "warm-prefill [cache-suspect]" in point["prefill_tps"]["source"]
+    assert point["ttft_ms"]["trust"] == "banked"
     assert point["ctx_tokens_approx"]["trust"] == "projected"
     assert point["ctx_tokens_approx"]["unit"] == "tokens (word-count proxy)"
     assert "exact token count via tokenizer" in point["ctx_tokens_approx"]["source"]
@@ -148,6 +153,7 @@ def test_run_kv_sweep_uses_backend_tokenizer_when_available(tmp_path: Path) -> N
     )
 
     point = result.payload["points"][0]
+    assert result.payload["trust"] == "banked"
     assert point["ctx_tokens_approx"]["value"] == 71
     assert point["ctx_tokens_approx"]["unit"] == "tokens"
     assert point["ctx_tokens_approx"]["trust"] == "banked"
@@ -183,11 +189,13 @@ def test_run_kv_sweep_uses_mlx_utils_tokenizer_for_local_model(
     )
 
     point = result.payload["points"][0]
+    assert result.payload["trust"] == "projected"
     assert seen_paths
     assert set(seen_paths) == {model_dir.resolve()}
     assert point["ctx_tokens_approx"]["value"] == 71
     assert point["ctx_tokens_approx"]["unit"] == "tokens"
     assert point["ctx_tokens_approx"]["trust"] == "banked"
+    assert point["ttft_ms"]["trust"] == "projected"
     assert result.payload["config"]["context_token_method"]["trust"] == "banked"
 
 
@@ -215,6 +223,7 @@ def test_run_kv_sweep_falls_back_when_mlx_tokenizer_fails(
     )
 
     point = result.payload["points"][0]
+    assert result.payload["trust"] == "projected"
     assert point["status"] == "ok"
     assert point["ctx_tokens_approx"]["value"] == 64
     assert point["ctx_tokens_approx"]["unit"] == "tokens (word-count proxy)"
@@ -242,6 +251,7 @@ def test_run_kv_sweep_records_level_errors(tmp_path: Path) -> None:
     )
 
     first, second = result.payload["points"]
+    assert result.payload["trust"] == "projected"
     assert first["status"] == "ok"
     assert second["status"] == "error"
     assert second["error"]["message"] == "level failed"

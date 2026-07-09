@@ -7,8 +7,10 @@ from typing import Literal
 
 from macmaxx.trust import Trust
 
-SourceTag = Literal["measured", "projected"]
+SourceTag = Literal["measured", "projected", "detection failed"]
 TrustTag = Trust
+DETECTION_FAILED_SOURCE: SourceTag = "detection failed"
+MEASURED_SOURCE: SourceTag = "measured"
 
 
 @dataclass(frozen=True)
@@ -42,23 +44,30 @@ def detect_hardware() -> HardwareProfile:
 
 
 def parse_system_profiler(text: str) -> HardwareProfile:
-    chip = _extract_value(text, "Chip") or "unknown"
-    model_name = _extract_value(text, "Model Name") or "unknown"
+    raw_chip = _extract_value(text, "Chip")
+    raw_model_name = _extract_value(text, "Model Name")
+    raw_memory = _extract_value(text, "Memory")
+    chip = raw_chip or "unknown"
+    model_name = raw_model_name or "unknown"
     model_identifier = _extract_value(text, "Model Identifier")
     model = f"{model_name} ({model_identifier})" if model_identifier else model_name
-    ram_gb = _parse_memory_gb(_extract_value(text, "Memory"))
+    ram_gb = _parse_memory_gb(raw_memory)
     core_line = _extract_value(text, "Total Number of Cores")
     performance_cores, efficiency_cores, efficiency_note = _parse_core_counts(core_line)
+    chip_failed = raw_chip is None
+    model_failed = raw_model_name is None
+    ram_failed = raw_memory is None or ram_gb <= 0
+    cores_failed = core_line is None
 
     return HardwareProfile(
-        chip=TaggedValue(chip, "measured", "banked"),
-        model=TaggedValue(model, "measured", "banked"),
-        ram_gb=TaggedValue(ram_gb, "measured", "banked", unit="GB"),
-        performance_cores=TaggedValue(performance_cores, "measured", "banked", unit="cores"),
+        chip=_detected_value(chip, chip_failed),
+        model=_detected_value(model, model_failed),
+        ram_gb=_detected_value(ram_gb, ram_failed, unit="GB"),
+        performance_cores=_detected_value(performance_cores, cores_failed, unit="cores"),
         efficiency_cores=TaggedValue(
             efficiency_cores,
-            "measured",
-            "banked",
+            DETECTION_FAILED_SOURCE if cores_failed else MEASURED_SOURCE,
+            "suspect" if cores_failed else "banked",
             unit="cores",
             note=efficiency_note,
         ),
@@ -69,6 +78,15 @@ def parse_system_profiler(text: str) -> HardwareProfile:
             unit="GB/s",
             note="spec-sheet placeholder; iter2 gate: membw_read",
         ),
+    )
+
+
+def _detected_value[T](value: T, failed: bool, unit: str | None = None) -> TaggedValue[T]:
+    return TaggedValue(
+        value,
+        DETECTION_FAILED_SOURCE if failed else MEASURED_SOURCE,
+        "suspect" if failed else "banked",
+        unit=unit,
     )
 
 

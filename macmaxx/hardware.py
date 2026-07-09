@@ -5,8 +5,10 @@ import subprocess
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from macmaxx.trust import Trust
+
 SourceTag = Literal["measured", "projected"]
-TrustTag = Literal["banked", "projected"]
+TrustTag = Trust
 
 
 @dataclass(frozen=True)

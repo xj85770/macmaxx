@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from macmaxx.backends.base import (
     Backend,
@@ -18,6 +18,7 @@ from macmaxx.backends.base import (
 )
 from macmaxx.bench import MetricStats, default_run_dir, summarize_samples
 from macmaxx.ceiling import locate_model
+from macmaxx.trust import Trust
 
 DEFAULT_LEVELS: tuple[int, ...] = (512, 2000, 6000)
 DEFAULT_ITERATIONS = 2
@@ -335,7 +336,7 @@ class KVSweepResult:
 class ContextMeasurement:
     token_value: int
     token_unit: str
-    token_trust: Literal["banked", "projected"]
+    token_trust: Trust
     token_source: str
     prompt_word_count: int
 
@@ -618,9 +619,9 @@ def _error_point(
             },
             "measured_tps_note": _measured_tps_note(backend_name),
         },
-        "prefill_tps": _tagged_number(None, "tok/s", "unavailable", "level failed"),
-        "ttft_ms": _tagged_number(None, "ms", "unavailable", "level failed"),
-        "decode_tps": _tagged_number(None, "tok/s", "unavailable", "level failed"),
+        "prefill_tps": _tagged_number(None, "tok/s", "suspect", "level failed"),
+        "ttft_ms": _tagged_number(None, "ms", "suspect", "level failed"),
+        "decode_tps": _tagged_number(None, "tok/s", "suspect", "level failed"),
         "sample_count": _tagged_number(len(samples), "samples", "banked", "completed before error"),
         "samples": [_sample_payload(sample, prefill_tag) for sample in samples],
         "error": {
@@ -644,9 +645,9 @@ def _attach_degradation(points: list[dict[str, Any]]) -> None:
 
 def _attach_empty_ratios(point: dict[str, Any]) -> None:
     source = "relative to first successful context level"
-    point["prefill_tps_vs_first"] = _tagged_number(None, "ratio", "unavailable", source)
-    point["ttft_ms_vs_first"] = _tagged_number(None, "ratio", "unavailable", source)
-    point["decode_tps_vs_first"] = _tagged_number(None, "ratio", "unavailable", source)
+    point["prefill_tps_vs_first"] = _tagged_number(None, "ratio", "suspect", source)
+    point["ttft_ms_vs_first"] = _tagged_number(None, "ratio", "suspect", source)
+    point["decode_tps_vs_first"] = _tagged_number(None, "ratio", "suspect", source)
 
 
 def _ratio(point: dict[str, Any], baseline: dict[str, Any], metric: str) -> dict[str, Any]:
@@ -781,7 +782,7 @@ def _point_number(point: dict[str, Any], key: str) -> float | int | None:
 def _tagged_number(
     value: float | int | None,
     unit: str,
-    trust: Literal["banked", "projected", "unavailable"],
+    trust: Trust,
     source: str,
 ) -> dict[str, Any]:
     return {"value": value, "unit": unit, "trust": trust, "source": source}

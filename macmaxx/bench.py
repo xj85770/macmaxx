@@ -13,6 +13,7 @@ from macmaxx.backends.base import Backend, BenchSample, ensure_backend_available
 from macmaxx.backends.mlx import MlxBackend
 from macmaxx.backends.ollama import OllamaBackend
 from macmaxx.hardware import HardwareProfile, detect_hardware
+from macmaxx.trust import Trust
 
 _TTFT_DERIVED_SOURCE = "derived: prompt_tokens/prefill_tps (not observed first-token wall time)"
 _OLLAMA_TTFT_DERIVED_SOURCE = (
@@ -223,7 +224,7 @@ def build_result_payload(
                 "GB",
                 source=peak_memory_source,
                 method=peak_memory_source,
-                trust="unavailable" if peak_stats is None else "banked",
+                trust="suspect" if peak_stats is None else "banked",
             ),
             "energy_j_per_token": _single_metric_payload(
                 energy_j_per_token,
@@ -276,7 +277,7 @@ def _stats_to_payload(
     unit: str,
     source: str = "timed bench samples",
     method: str | None = None,
-    trust: str = "banked",
+    trust: Trust = "banked",
 ) -> dict[str, Any]:
     if stats is None:
         empty_payload: dict[str, Any] = {
@@ -307,7 +308,7 @@ def _stats_to_payload(
 def _single_metric_payload(
     value: float,
     unit: str,
-    trust: str,
+    trust: Trust,
     source: str,
     method: str | None = None,
 ) -> dict[str, Any]:
@@ -328,7 +329,7 @@ def _sample_to_payload(sample: BenchSample, backend_name: str) -> dict[str, Any]
     peak_memory_source = (
         _OLLAMA_PEAK_MEMORY_SOURCE if sample.peak_wired_mem_gb is None else _PEAK_MEMORY_SOURCE
     )
-    peak_memory_trust = "unavailable" if sample.peak_wired_mem_gb is None else "banked"
+    peak_memory_trust: Trust = "suspect" if sample.peak_wired_mem_gb is None else "banked"
     return {
         "decode_tps": _tagged_number(sample.decode_tps, "tok/s", "banked", "timed bench sample"),
         "prefill_tps": _tagged_number(
@@ -400,7 +401,12 @@ def _prompt_variation_payload(backend_name: str) -> dict[str, Any]:
     }
 
 
-def _tagged_number(value: float | int | None, unit: str, trust: str, source: str) -> dict[str, Any]:
+def _tagged_number(
+    value: float | int | None,
+    unit: str,
+    trust: Trust,
+    source: str,
+) -> dict[str, Any]:
     return {"value": value, "unit": unit, "trust": trust, "source": source}
 
 

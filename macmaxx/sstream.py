@@ -15,17 +15,37 @@ from macmaxx.ceiling import (
     run_physics_floor,
 )
 from macmaxx.hardware import detect_hardware
+from macmaxx.trust import Trust
+
+_fcntl: Any | None
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
 
 DEFAULT_NVME_BW_GBPS = 6.0
 DEFAULT_NVME_BW_SOURCE = (
     "assumed TB5-enclosure NVMe ~6 GB/s; a direct PCIe5 drive is ~12-14 GB/s "
-    "— MEASURE the real 790 with --measure-nvme --nvme-path when it lands (gate)."
+    "— MEASURE the real 790 with --measure-nvme --nvme-file on an uncached large file "
+    "when it lands (gate)."
 )
 RAM_HEADROOM_FRACTION = 0.85
 STREAMING_MODEL_SOURCE = "projected: first-order proportional active-weight overflow model"
 MEASURE_FILE_BYTES = 2 * 1024 * 1024 * 1024
 MEASURE_BLOCK_BYTES = 16 * 1024 * 1024
+MIN_MEASURE_FILE_BYTES = 1 * 1024 * 1024 * 1024
+MAX_MEASURE_READ_BYTES = 8 * 1024 * 1024 * 1024
+NVME_PLAUSIBLE_CEILING_GBPS = 15.0
 INVERSE_TARGET_TPS = (10.0, 20.0, 40.0)
+RAM_HEADROOM_SOURCE = (
+    f"projected: derived from on-disk model size and RAM budget; "
+    f"default RAM budget assumes RAM_HEADROOM_FRACTION={RAM_HEADROOM_FRACTION:.2f}"
+)
+NVME_CACHE_CONTAMINATED_SOURCE = (
+    "cache-contaminated: >15 GB/s exceeds NVMe physical ceiling — likely served from "
+    "unified memory; use --nvme-file on an uncached large file, or `sudo purge` before "
+    "measuring"
+)
 
 
 class SStreamError(RuntimeError):
@@ -47,18 +67,23 @@ class StreamingModelEstimate:
     def to_dict(self) -> dict[str, Any]:
         return {
             "source": self.source,
-            "fits_in_ram": self.fits_in_ram,
+            "fits_in_ram": _tagged_dict(
+                self.fits_in_ram,
+                "bool",
+                "projected",
+                RAM_HEADROOM_SOURCE,
+            ),
             "resident_gb": _tagged_dict(
                 self.resident_gb,
                 "GB",
-                "banked" if self.fits_in_ram else "projected",
-                "derived from on-disk model size and RAM budget",
+                "projected",
+                RAM_HEADROOM_SOURCE,
             ),
             "overflow_gb": _tagged_dict(
                 self.overflow_gb,
                 "GB",
-                "banked" if self.overflow_gb == 0.0 else "projected",
-                "derived from on-disk model size and RAM budget",
+                "projected",
+                RAM_HEADROOM_SOURCE,
             ),
             "overflow_fraction": {
                 "value": self.overflow_fraction,
@@ -81,6 +106,7 @@ class NvmeReadMeasurement:
     bytes_read: int
     elapsed_s: float
     source: str
+    trust: Trust = "banked"
 
 
 @dataclass(frozen=True)
@@ -125,14 +151,14 @@ class SStreamResult:
             "resident_gb": _tagged_dict(
                 self.streaming_model.resident_gb,
                 "GB",
-                "banked" if self.streaming_model.fits_in_ram else "projected",
-                "derived from on-disk model size and RAM budget",
+                "projected",
+                RAM_HEADROOM_SOURCE,
             ),
             "overflow_gb": _tagged_dict(
                 self.streaming_model.overflow_gb,
                 "GB",
-                "banked" if self.streaming_model.overflow_gb == 0.0 else "projected",
-                "derived from on-disk model size and RAM budget",
+                "projected",
+                RAM_HEADROOM_SOURCE,
             ),
             "streamed_gb_per_token": _tagged_dict(
                 self.streaming_model.streamed_gb_per_token,
@@ -160,6 +186,7 @@ class SStreamResult:
 def run_sstream(
     model: str,
     nvme_path: str | None = None,
+    nvme_file: str | None = None,
     nvme_bw_gbps: float | None = None,
     measure_nvme: bool = False,
     ram_gb: float | None = None,
@@ -169,6 +196,8 @@ def run_sstream(
         raise SStreamError(f"unsupported backend for sstream: {backend}")
     if measure_nvme and nvme_bw_gbps is not None:
         raise SStreamError("--measure-nvme and --nvme-bw are mutually exclusive")
+    if nvme_file is not None and not measure_nvme:
+        raise SStreamError("--nvme-file requires --measure-nvme")
 
     model_read = analyze_model(model, backend=backend)
     ram_budget = resolve_ram_budget(ram_gb)
@@ -193,6 +222,7 @@ def run_sstream(
         nvme_bw_gbps=nvme_bw_gbps,
         measure_nvme=measure_nvme,
         nvme_path=nvme_path,
+        nvme_file=nvme_file,
     )
     physics = run_physics_floor(
         active_gb=streaming_model.streamed_gb_per_token,
@@ -200,20 +230,15 @@ def run_sstream(
         routed_gb=streaming_model.streamed_gb_per_token,
         bw_gbps=nvme_bw.value,
     )
-    ceiling_trust = "banked" if nvme_bw.trust == "banked" else "projected"
     ceiling_source = (
-        "derived from measured NVMe read bw via physics-floor.py; "
-        "streamed GB/token is a proportional model estimate"
-        if ceiling_trust == "banked"
-        else (
-            "projected: derived from NVMe bw and proportional streamed GB/token "
-            "via physics-floor.py"
-        )
+        "projected: derived from NVMe bw and proportional streamed GB/token via "
+        "physics-floor.py; gate for banked t/s is measured streamed GB/token from a "
+        "real streaming run"
     )
     stream_ceiling = TaggedNumber(
         physics.ceiling_tps,
         "tok/s",
-        ceiling_trust,
+        "projected",
         ceiling_source,
     )
     return SStreamResult(
@@ -273,8 +298,11 @@ def resolve_ram_budget(ram_gb: float | None) -> TaggedNumber:
     return TaggedNumber(
         budget,
         "GB",
-        hardware.ram_gb.trust,
-        f"{RAM_HEADROOM_FRACTION:.2f} * detected unified RAM ({total_ram:.4f} GB)",
+        "projected",
+        (
+            f"projected: RAM_HEADROOM_FRACTION={RAM_HEADROOM_FRACTION:.2f} * "
+            f"detected unified RAM ({total_ram:.4f} GB)"
+        ),
     )
 
 
@@ -282,12 +310,21 @@ def resolve_nvme_bandwidth(
     nvme_bw_gbps: float | None,
     measure_nvme: bool,
     nvme_path: str | None,
+    nvme_file: str | None = None,
 ) -> TaggedNumber:
     if measure_nvme:
-        if nvme_path is None:
-            raise SStreamError("--measure-nvme requires --nvme-path")
-        measurement = measure_nvme_read_bandwidth(Path(nvme_path).expanduser())
-        return TaggedNumber(measurement.gbps, "GB/s", "banked", measurement.source)
+        if nvme_path is None and nvme_file is None:
+            raise SStreamError("--measure-nvme requires --nvme-file or --nvme-path")
+        if nvme_file is None:
+            if nvme_path is None:
+                raise SStreamError("--measure-nvme requires --nvme-file or --nvme-path")
+            measurement = measure_nvme_read_bandwidth(Path(nvme_path).expanduser())
+        else:
+            measurement = measure_nvme_read_bandwidth(
+                None if nvme_path is None else Path(nvme_path).expanduser(),
+                nvme_file=Path(nvme_file).expanduser(),
+            )
+        return TaggedNumber(measurement.gbps, "GB/s", measurement.trust, measurement.source)
 
     if nvme_bw_gbps is not None:
         if nvme_bw_gbps <= 0:
@@ -308,39 +345,53 @@ def resolve_nvme_bandwidth(
 
 
 def measure_nvme_read_bandwidth(
-    nvme_path: Path,
+    nvme_path: Path | None = None,
     file_size_bytes: int = MEASURE_FILE_BYTES,
     block_size_bytes: int = MEASURE_BLOCK_BYTES,
+    nvme_file: Path | None = None,
 ) -> NvmeReadMeasurement:
     if file_size_bytes <= 0:
         raise SStreamError("file_size_bytes must be greater than 0")
+    if file_size_bytes < MIN_MEASURE_FILE_BYTES:
+        raise SStreamError("file_size_bytes must be at least 1 GiB to avoid timer noise")
     if block_size_bytes <= 0:
         raise SStreamError("block_size_bytes must be greater than 0")
-    if not nvme_path.exists():
-        raise SStreamError(f"--nvme-path does not exist: {nvme_path}")
+    if nvme_file is None and nvme_path is None:
+        raise SStreamError("--measure-nvme requires --nvme-file or --nvme-path")
 
     cleanup = False
-    source_path = nvme_path
-    source_prefix = "banked: sequential read bench"
-    if nvme_path.is_dir():
+    if nvme_file is not None:
+        source_path = _validated_measure_file(nvme_file, flag="--nvme-file")
+        source_prefix = "banked: sequential read bench of existing --nvme-file"
+    elif nvme_path is None:
+        raise SStreamError("--measure-nvme requires --nvme-file or --nvme-path")
+    elif not nvme_path.exists():
+        raise SStreamError(f"--nvme-path does not exist: {nvme_path}")
+    elif nvme_path.is_dir():
         try:
             source_path = _write_measure_file(nvme_path, file_size_bytes, block_size_bytes)
-            cleanup = True
-            source_prefix = "banked: sequential read bench of temp file"
         except OSError as exc:
-            existing = _find_existing_read_file(nvme_path)
-            if existing is None:
-                raise SStreamError(
-                    f"could not write temp bench file under {nvme_path}, "
-                    "and no readable existing file was found"
-                ) from exc
-            source_path = existing
-            source_prefix = "banked: sequential read bench of existing file after temp write failed"
-    elif not nvme_path.is_file():
+            raise SStreamError(
+                f"could not write temp bench file under {nvme_path}: {exc}; "
+                "pass --nvme-file PATH for an existing >=1 GiB file"
+            ) from exc
+        cleanup = True
+        source_prefix = (
+            "banked: sequential read bench of temp write-then-read file; "
+            "write-then-read is cache-suspect on big-RAM Macs without purge"
+        )
+    elif nvme_path.is_file():
+        source_path = _validated_measure_file(nvme_path, flag="--nvme-path")
+        source_prefix = "banked: sequential read bench of existing --nvme-path file"
+    else:
         raise SStreamError(f"--nvme-path is not a file or directory: {nvme_path}")
 
     try:
-        bytes_read, elapsed_s = _read_sequential(source_path, block_size_bytes)
+        bytes_read, elapsed_s = _read_sequential(
+            source_path,
+            block_size_bytes,
+            max_bytes=MAX_MEASURE_READ_BYTES,
+        )
     finally:
         if cleanup:
             source_path.unlink(missing_ok=True)
@@ -348,9 +399,20 @@ def measure_nvme_read_bandwidth(
     if bytes_read <= 0:
         raise SStreamError(f"read bench produced zero bytes: {source_path}")
     gbps = bytes_read / BYTES_PER_GB / elapsed_s
+    if gbps > NVME_PLAUSIBLE_CEILING_GBPS:
+        return NvmeReadMeasurement(
+            gbps=gbps,
+            path=source_path,
+            bytes_read=bytes_read,
+            elapsed_s=elapsed_s,
+            source=f"{NVME_CACHE_CONTAMINATED_SOURCE}; path={source_path}",
+            trust="suspect",
+        )
+
     source = (
         f"{source_prefix} on {source_path}; "
-        f"cache-affected: first-read approximates cold; re-run for stability"
+        f"F_NOCACHE best-effort; read capped at {MAX_MEASURE_READ_BYTES // (1024 ** 3)} GiB; "
+        f"plausibility gate passed (<= {NVME_PLAUSIBLE_CEILING_GBPS:g} GB/s)"
     )
     return NvmeReadMeasurement(
         gbps=gbps,
@@ -366,7 +428,7 @@ def build_inverse_table(
     targets_tps: tuple[float, ...] = INVERSE_TARGET_TPS,
 ) -> tuple[InverseStreamRow, ...]:
     rows: list[InverseStreamRow] = []
-    trust = "banked" if nvme_bw.trust == "banked" else "projected"
+    trust: Trust = "banked" if nvme_bw.trust == "banked" else "projected"
     source = (
         "banked: max streamed GB/token = measured NVMe GB/s / target tok/s"
         if trust == "banked"
@@ -449,12 +511,14 @@ def _write_measure_file(directory: Path, file_size_bytes: int, block_size_bytes:
     return path
 
 
-def _read_sequential(path: Path, block_size_bytes: int) -> tuple[int, float]:
+def _read_sequential(path: Path, block_size_bytes: int, max_bytes: int) -> tuple[int, float]:
     bytes_read = 0
     start = time.perf_counter()
     with path.open("rb", buffering=0) as handle:
-        while True:
-            block = handle.read(block_size_bytes)
+        _set_read_nocache_best_effort(handle.fileno())
+        while bytes_read < max_bytes:
+            read_size = min(block_size_bytes, max_bytes - bytes_read)
+            block = handle.read(read_size)
             if not block:
                 break
             bytes_read += len(block)
@@ -462,25 +526,36 @@ def _read_sequential(path: Path, block_size_bytes: int) -> tuple[int, float]:
     return bytes_read, elapsed_s
 
 
-def _find_existing_read_file(directory: Path) -> Path | None:
-    best: tuple[int, Path] | None = None
-    for root, _, filenames in os.walk(directory):
-        for filename in filenames:
-            candidate = Path(root) / filename
-            try:
-                stat = candidate.stat()
-            except OSError:
-                continue
-            if stat.st_size <= 0 or not candidate.is_file():
-                continue
-            if best is None or stat.st_size > best[0]:
-                best = (stat.st_size, candidate)
-    return None if best is None else best[1]
+def _set_read_nocache_best_effort(fd: int) -> None:
+    if _fcntl is None:
+        return
+    nocache = getattr(_fcntl, "F_NOCACHE", None)
+    if nocache is None:
+        return
+    try:
+        _fcntl.fcntl(fd, nocache, 1)
+    except OSError:
+        return
+
+
+def _validated_measure_file(path: Path, flag: str) -> Path:
+    if not path.exists():
+        raise SStreamError(f"{flag} does not exist: {path}")
+    if not path.is_file():
+        raise SStreamError(f"{flag} is not a file: {path}")
+    size = path.stat().st_size
+    if size < MIN_MEASURE_FILE_BYTES:
+        raise SStreamError(
+            f"{flag} must be at least 1 GiB to avoid timer noise; got "
+            f"{size / (1024 ** 3):.4f} GiB: {path}"
+        )
+    return path
 
 
 def _fits_in_ram_message(total_gb: float, ram_budget_gb: float) -> str:
     return (
         f"fits in RAM ({total_gb:.4f} <= {ram_budget_gb:.4f}) "
+        f"using RAM_HEADROOM_FRACTION={RAM_HEADROOM_FRACTION:.2f} budget "
         "— not disk-bound; see `macmaxx ceiling` for the RAM-path ceiling."
     )
 
@@ -489,7 +564,7 @@ def _format_tagged(value: TaggedNumber) -> str:
     return f"{value.value:.4f} {value.unit} [{value.trust}/{value.source}]"
 
 
-def _tagged_dict(value: float, unit: str, trust: str, source: str) -> dict[str, Any]:
+def _tagged_dict(value: float | bool, unit: str, trust: Trust, source: str) -> dict[str, Any]:
     return {
         "value": value,
         "unit": unit,

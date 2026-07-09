@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from macmaxx.bench import default_run_dir, infer_quant, runs_root
+from macmaxx.trust import Trust
 
 RUNS_ROOT = runs_root()
 LEADERBOARD_PATH = default_run_dir() / "leaderboard.md"
@@ -32,8 +33,8 @@ class LeaderboardRow:
     prefill_tps: float | None
     peak_wired_mem_gb: float | None
     energy_j_per_token: float | None
-    energy_trust: str
-    trust: str
+    energy_trust: Trust
+    trust: Trust
     source: str
 
 
@@ -223,12 +224,15 @@ def _metric_p50(value: Any) -> float | None:
     return _coerce_float(value)
 
 
-def _metric_p50_with_trust(value: Any) -> tuple[float | None, str | None]:
+def _metric_p50_with_trust(value: Any) -> tuple[float | None, Trust | None]:
     if isinstance(value, dict):
         p50 = value.get("p50")
         if isinstance(p50, dict):
             trust = p50.get("trust")
-            return _coerce_float(p50.get("value")), trust if isinstance(trust, str) else None
+            return (
+                _coerce_float(p50.get("value")),
+                _normalize_trust(trust) if isinstance(trust, str) else None,
+            )
         return _coerce_float(p50), None
     return _coerce_float(value), None
 
@@ -270,16 +274,23 @@ def _coerce_float(value: Any) -> float | None:
     return None
 
 
-def _fmt_optional(value: float | None, trust: str) -> str:
+def _fmt_optional(value: float | None, trust: Trust) -> str:
     if value is None:
         return "-"
     return f"{value:.4f} [{trust}]"
 
 
-def _normalize_trust(value: str) -> str:
+def _normalize_trust(value: str) -> Trust:
     lowered = value.lower()
-    if lowered in {"banked", "projected", "foreign-unverified"}:
-        return lowered
+    if lowered in {
+        "banked",
+        "projected",
+        "foreign-unverified",
+        "reference",
+        "user-supplied",
+        "suspect",
+    }:
+        return cast(Trust, lowered)
     if lowered in {"foreign_unverified", "unverified", "foreign"}:
         return "foreign-unverified"
     return "foreign-unverified"

@@ -101,7 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
     sstream.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
     sstream.add_argument(
         "--nvme-path",
-        help="NVMe path to benchmark when --measure-nvme is used",
+        help=(
+            "directory for --measure-nvme temp write/read, or existing file; "
+            "write-then-read is cache-suspect on big-RAM Macs"
+        ),
+    )
+    sstream.add_argument(
+        "--nvme-file",
+        help=(
+            "existing >=1 GiB file to read when --measure-nvme is used; preferred "
+            "over temp write/read"
+        ),
     )
     nvme_group = sstream.add_mutually_exclusive_group()
     nvme_group.add_argument("--nvme-bw", type=float, help="NVMe sequential read bandwidth in GB/s")
@@ -264,6 +274,7 @@ def _handle_sstream(args: argparse.Namespace) -> int:
             model=args.model,
             backend=args.backend,
             nvme_path=args.nvme_path,
+            nvme_file=args.nvme_file,
             nvme_bw_gbps=args.nvme_bw,
             measure_nvme=args.measure_nvme,
             ram_gb=args.ram_gb,

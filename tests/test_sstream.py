@@ -14,6 +14,7 @@ from macmaxx.ceiling import (
 from macmaxx.sstream import (
     NvmeReadMeasurement,
     estimate_streaming_model,
+    measure_nvme_read_bandwidth,
     print_sstream_human,
     run_sstream,
 )
@@ -66,7 +67,13 @@ def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
     monkeypatch.setattr(
         sstream,
         "measure_nvme_read_bandwidth",
-        lambda path: NvmeReadMeasurement(7.5, path, 100, 1.0, "banked: test measurement"),
+        lambda path, **kwargs: NvmeReadMeasurement(
+            7.5,
+            path,
+            100,
+            1.0,
+            "banked: test measurement",
+        ),
     )
 
     default = run_sstream("model", ram_gb=50.0)
@@ -81,7 +88,81 @@ def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
     assert measured.nvme_bw.value == 7.5
     assert measured.nvme_bw.trust == "banked"
     assert measured.stream_ceiling_tps is not None
-    assert measured.stream_ceiling_tps.trust == "banked"
+    assert measured.stream_ceiling_tps.trust == "projected"
+
+
+def test_nvme_measurement_over_physical_ceiling_is_suspect(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    existing = _sparse_file(tmp_path / "existing.bin", sstream.MIN_MEASURE_FILE_BYTES)
+
+    def fake_read(path: Path, block_size: int, max_bytes: int) -> tuple[int, float]:
+        del path, block_size, max_bytes
+        return sstream.MIN_MEASURE_FILE_BYTES, 0.05
+
+    monkeypatch.setattr(sstream, "_read_sequential", fake_read)
+
+    measurement = measure_nvme_read_bandwidth(nvme_file=existing)
+
+    assert measurement.gbps > 15.0
+    assert measurement.trust == "suspect"
+    assert "cache-contaminated" in measurement.source
+    assert ">15 GB/s exceeds NVMe physical ceiling" in measurement.source
+
+
+def test_nvme_measurement_plausible_read_is_banked(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    existing = _sparse_file(tmp_path / "existing.bin", sstream.MIN_MEASURE_FILE_BYTES)
+
+    def fake_read(path: Path, block_size: int, max_bytes: int) -> tuple[int, float]:
+        assert path == existing
+        assert block_size == sstream.MEASURE_BLOCK_BYTES
+        assert max_bytes == sstream.MAX_MEASURE_READ_BYTES
+        return sstream.MIN_MEASURE_FILE_BYTES, 0.10
+
+    monkeypatch.setattr(sstream, "_read_sequential", fake_read)
+
+    measurement = measure_nvme_read_bandwidth(nvme_file=existing)
+
+    assert measurement.gbps <= 15.0
+    assert measurement.trust == "banked"
+    assert "plausibility gate passed" in measurement.source
+
+
+def test_nvme_measurement_rejects_tiny_files(tmp_path: Path) -> None:
+    tiny = tmp_path / "tiny.bin"
+    tiny.write_bytes(b"x")
+
+    with pytest.raises(sstream.SStreamError, match="at least 1 GiB"):
+        measure_nvme_read_bandwidth(nvme_file=tiny)
+
+
+def test_nvme_file_is_read_instead_of_writing_temp_file(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    existing = _sparse_file(tmp_path / "existing.bin", sstream.MIN_MEASURE_FILE_BYTES)
+    read_paths: list[Path] = []
+
+    def fail_write(*args, **kwargs) -> Path:  # type: ignore[no-untyped-def]
+        raise AssertionError("--nvme-file should bypass temp write")
+
+    def fake_read(path: Path, block_size: int, max_bytes: int) -> tuple[int, float]:
+        del block_size, max_bytes
+        read_paths.append(path)
+        return sstream.MIN_MEASURE_FILE_BYTES, 0.10
+
+    monkeypatch.setattr(sstream, "_write_measure_file", fail_write)
+    monkeypatch.setattr(sstream, "_read_sequential", fake_read)
+
+    measurement = measure_nvme_read_bandwidth(tmp_path, nvme_file=existing)
+
+    assert measurement.path == existing
+    assert read_paths == [existing]
+    assert measurement.trust == "banked"
 
 
 def test_sstream_feeds_streamed_weights_to_physics_floor(
@@ -146,3 +227,9 @@ def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:
         offset += byte_size
     header_bytes = json.dumps(header).encode("utf-8")
     path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + (b"\0" * offset))
+
+
+def _sparse_file(path: Path, size: int) -> Path:
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    return path

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from macmaxx.bench import runs_root
+from macmaxx.trust import Trust
 
 LOCAL_COST_SOURCE_TEMPLATE = (
     "projected (energy assumption power_w={power_w:g} / gate: sudo powermetrics)"
@@ -250,7 +251,7 @@ def _coerce_float(value: Any) -> float | None:
     return None
 
 
-def _tagged_number(value: float | int, unit: str, trust: str, source: str) -> dict[str, Any]:
+def _tagged_number(value: float | int, unit: str, trust: Trust, source: str) -> dict[str, Any]:
     return {"value": value, "unit": unit, "trust": trust, "source": source}
 
 

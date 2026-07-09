@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from macmaxx.bench import runs_root
+from macmaxx.trust import Trust
 
 SHED_SCRIPTS_DIR = Path.home() / ".claude" / "skills" / "kingship" / "scripts"
 PHYSICS_FLOOR_PATH = SHED_SCRIPTS_DIR / "physics-floor.py"
@@ -43,7 +44,7 @@ class CeilingError(RuntimeError):
 class TaggedNumber:
     value: float
     unit: str
-    trust: str
+    trust: Trust
     source: str
 
     def to_dict(self) -> dict[str, Any]:
@@ -194,7 +195,7 @@ def run_ceiling(
         routed_gb=model_read.routed_gb.value,
         bw_gbps=bandwidth.value,
     )
-    ceiling_trust = (
+    ceiling_trust: Trust = (
         "banked"
         if bandwidth.trust == "banked" and model_read.active_gb.trust == "banked"
         else "projected"

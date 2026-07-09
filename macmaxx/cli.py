@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Callable, Sequence
+from typing import cast
+
+from macmaxx.bench import DEFAULT_PROMPT, backend_for_name, print_bench_human, run_bench
+from macmaxx.board import build_leaderboard
+from macmaxx.hardware import detect_hardware
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    handler = getattr(args, "handler", None)
+    if handler is None:
+        parser.print_help()
+        return 2
+    typed_handler = cast(Callable[[argparse.Namespace], int], handler)
+    return typed_handler(args)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    json_parent = argparse.ArgumentParser(add_help=False)
+    json_parent.add_argument("--json", action="store_true", help="emit JSON")
+
+    parser = argparse.ArgumentParser(prog="macmaxx")
+    parser.add_argument("--json", action="store_true", help="emit JSON")
+    subparsers = parser.add_subparsers(dest="command")
+
+    hardware = subparsers.add_parser("hardware", parents=[json_parent], help="detect this Mac")
+    hardware.set_defaults(handler=_handle_hardware)
+
+    bench = subparsers.add_parser("bench", parents=[json_parent], help="run a decode benchmark")
+    bench.add_argument(
+        "--model",
+        required=True,
+        help="local path or already-cached Hugging Face model id",
+    )
+    bench.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    bench.add_argument("-n", "--iterations", type=int, default=3, help="timed iterations")
+    bench.add_argument("--n-predict", type=int, default=64, help="tokens to generate per iteration")
+    bench.add_argument("--prompt", default=DEFAULT_PROMPT, help="benchmark prompt")
+    bench.set_defaults(handler=_handle_bench)
+
+    board = subparsers.add_parser("board", parents=[json_parent], help="build leaderboard")
+    board.set_defaults(handler=_handle_board)
+
+    for name, iteration in (
+        ("ceiling", 2),
+        ("kv-sweep", 2),
+        ("sstream", 3),
+        ("econ", 3),
+        ("skill", 3),
+    ):
+        stub = subparsers.add_parser(
+            name,
+            parents=[json_parent],
+            help=f"iteration-{iteration} stub",
+        )
+        stub.set_defaults(handler=_stub_handler(name, iteration))
+
+    return parser
+
+
+def _handle_hardware(args: argparse.Namespace) -> int:
+    hardware = detect_hardware()
+    if args.json:
+        print(json.dumps(hardware.to_dict(), indent=2, sort_keys=True))
+        return 0
+
+    for field, payload in hardware.to_dict().items():
+        if isinstance(payload, dict):
+            value = payload["value"]
+            source = payload["source"]
+            trust = payload["trust"]
+            unit = payload.get("unit") or ""
+            print(f"{field}: {value} {unit} [{trust}/{source}]".strip())
+    return 0
+
+
+def _handle_bench(args: argparse.Namespace) -> int:
+    try:
+        result = run_bench(
+            backend=backend_for_name(args.backend),
+            model=args.model,
+            iterations=args.iterations,
+            n_predict=args.n_predict,
+            prompt=args.prompt,
+        )
+    except Exception as exc:
+        print(f"bench failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.payload, indent=2, sort_keys=True))
+    else:
+        print(print_bench_human(result))
+    return 0
+
+
+def _handle_board(args: argparse.Namespace) -> int:
+    result = build_leaderboard()
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output_path": str(result.output_path),
+                    "rows": len(result.rows),
+                    "skipped_foreign": {
+                        "value": result.skipped_foreign,
+                        "trust": "banked",
+                        "source": "filesystem scan",
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(result.markdown)
+    return 0
+
+
+def _stub_handler(name: str, iteration: int) -> Callable[[argparse.Namespace], int]:
+    def handler(args: argparse.Namespace) -> int:
+        del args
+        print(f"{name}: not implemented until iter {iteration}")
+        return 2
+
+    return handler

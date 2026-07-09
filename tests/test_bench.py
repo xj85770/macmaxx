@@ -1,0 +1,87 @@
+from pathlib import Path
+
+from macmaxx.backends.base import BenchSample
+from macmaxx.bench import run_bench, summarize_values
+from macmaxx.hardware import HardwareProfile, TaggedValue
+
+
+class MockBackend:
+    name = "mock"
+    install_hint = "mock backend is test-only"
+
+    def __init__(self, samples: list[BenchSample]) -> None:
+        self.samples = samples
+        self.index = 0
+
+    def available(self) -> bool:
+        return True
+
+    def run_decode(self, model: str, prompt: str, n_predict: int) -> BenchSample:
+        del model, prompt, n_predict
+        sample = self.samples[self.index]
+        self.index += 1
+        return sample
+
+
+def test_dispersion_math() -> None:
+    stats = summarize_values([10.0, 20.0, 30.0])
+    assert stats.minimum == 10.0
+    assert stats.p50 == 20.0
+    assert stats.mean == 20.0
+    assert stats.maximum == 30.0
+    assert round(stats.stddev, 4) == 8.165
+    assert stats.count == 3
+
+
+def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
+    backend = MockBackend(
+        [
+            _sample(1.0),
+            _sample(10.0),
+            _sample(20.0),
+            _sample(30.0),
+        ]
+    )
+    result = run_bench(
+        backend=backend,
+        model="mock-4bit",
+        iterations=3,
+        n_predict=8,
+        run_dir=tmp_path,
+        hardware=_hardware(),
+    )
+
+    assert result.path.exists()
+    assert result.payload["trust"] == "banked"
+    assert result.payload["metrics"]["decode_tps"]["p50"]["value"] == 20.0
+    assert result.payload["metrics"]["decode_tps"]["p50"]["trust"] == "banked"
+    assert result.payload["config"]["n_predict"]["value"] == 8
+
+
+def _sample(decode_tps: float) -> BenchSample:
+    return BenchSample(
+        decode_tps=decode_tps,
+        prefill_tps=100.0,
+        ttft_ms=10.0,
+        peak_wired_mem_gb=1.0,
+        n_predict=8,
+        ok=True,
+        err="",
+    )
+
+
+def _hardware() -> HardwareProfile:
+    return HardwareProfile(
+        chip=TaggedValue("Apple Test", "measured", "banked"),
+        model=TaggedValue("Mac Test", "measured", "banked"),
+        ram_gb=TaggedValue(128.0, "measured", "banked", unit="GB"),
+        performance_cores=TaggedValue(12, "measured", "banked", unit="cores"),
+        efficiency_cores=TaggedValue(4, "measured", "banked", unit="cores"),
+        memory_bandwidth_gbps=TaggedValue(
+            None,
+            "projected",
+            "projected",
+            unit="GB/s",
+            note="spec-sheet placeholder; iter2 gate: membw_read",
+        ),
+    )

@@ -1,0 +1,49 @@
+import json
+from pathlib import Path
+
+from macmaxx.board import build_leaderboard
+
+
+def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
+    ours = {
+        "schema": "macmaxx.bench.v1",
+        "trust": "banked",
+        "model": "model-a-4bit",
+        "backend": "mlx",
+        "quant": "4bit",
+        "box": "Mac Test",
+        "metrics": {
+            "decode_tps": {"p50": {"value": 42.0}},
+            "ttft_ms": {"p50": {"value": 12.0}},
+            "prefill_tps": {"p50": {"value": 100.0}},
+            "peak_wired_mem_gb": {"p50": {"value": 3.0}},
+        },
+    }
+    foreign = {"model": "model-b", "backend": "other", "tokens_per_second": 21.0}
+    skipped = {"hello": "world"}
+    tokenizer = {"model": {"type": "BPE", "vocab": {"tps": 3}}, "value": 3}
+    dict_model = {
+        "model": {"type": "BPE", "vocab": {"hello": 0}},
+        "tokens_per_second": 3,
+    }
+    nested_tps = {"model": "nested-tokenizer", "metadata": {"tps": 99.0}}
+    index = {"model": "index-model", "tokens_per_second": 123.0}
+
+    (tmp_path / "ours.json").write_text(json.dumps(ours))
+    (tmp_path / "foreign.json").write_text(json.dumps(foreign))
+    (tmp_path / "skipped.json").write_text(json.dumps(skipped))
+    (tmp_path / "tokenizer.json").write_text(json.dumps(tokenizer))
+    (tmp_path / "dict_model.json").write_text(json.dumps(dict_model))
+    (tmp_path / "nested_tps.json").write_text(json.dumps(nested_tps))
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+
+    result = build_leaderboard(scan_root=tmp_path, output_path=tmp_path / "leaderboard.md")
+
+    assert result.skipped_foreign == 5
+    assert len(result.rows) == 2
+    assert "42.0000 [banked]" in result.markdown
+    assert "BPE" not in result.markdown
+    assert "nested-tokenizer" not in result.markdown
+    assert "index-model" not in result.markdown
+    assert "Skipped foreign_json_without_tps: 5 [banked scan]" in result.markdown
+    assert (tmp_path / "leaderboard.md").exists()

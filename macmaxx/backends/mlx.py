@@ -4,8 +4,6 @@ import importlib.util
 import re
 import shutil
 import subprocess
-import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,8 +17,20 @@ _GEN_RE = re.compile(
     r"Generation:\s*(?P<tokens>\d+)\s+tokens?,\s*(?P<tps>[0-9]+(?:\.[0-9]+)?)\s+tokens-per-sec",
     re.IGNORECASE,
 )
-_VM_PAGE_RE = re.compile(r"page size of (?P<size>\d+) bytes")
-_VM_WIRED_RE = re.compile(r"Pages wired down:\s*(?P<pages>\d+)\.")
+_PEAK_MEMORY_RE = re.compile(
+    r"Peak memory:\s*(?P<gb>[0-9]+(?:\.[0-9]+)?)\s*GB",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class MlxVerboseMetrics:
+    prompt_tokens: int
+    prefill_tps: float
+    generation_tokens: int
+    decode_tps: float
+    ttft_ms: float
+    peak_wired_mem_gb: float
 
 
 @dataclass(frozen=True)
@@ -49,18 +59,6 @@ class MlxBackend:
                 "pass a local path or pre-cache it before running",
             )
 
-        baseline_wired = _read_wired_gb()
-        if baseline_wired is None:
-            raise BackendRunError("unable to measure wired memory with vm_stat")
-
-        wired_samples: list[float] = [baseline_wired]
-        stop = threading.Event()
-        sampler = threading.Thread(
-            target=_sample_wired_memory,
-            args=(stop, wired_samples),
-            daemon=True,
-        )
-
         cmd = [
             executable,
             "--model",
@@ -76,20 +74,13 @@ class MlxBackend:
             "--verbose",
             "True",
         ]
-        start = time.monotonic()
-        sampler.start()
-        try:
-            completed = subprocess.run(
-                cmd,
-                text=True,
-                capture_output=True,
-                timeout=None,
-                check=False,
-            )
-        finally:
-            stop.set()
-            sampler.join(timeout=1.0)
-        elapsed_ms = (time.monotonic() - start) * 1000.0
+        completed = subprocess.run(
+            cmd,
+            text=True,
+            capture_output=True,
+            timeout=None,
+            check=False,
+        )
 
         output = f"{completed.stdout}\n{completed.stderr}"
         if completed.returncode != 0:
@@ -99,58 +90,53 @@ class MlxBackend:
                 f"available. tail={tail}"
             )
 
-        prompt_match = _PROMPT_RE.search(output)
-        gen_match = _GEN_RE.search(output)
-        if prompt_match is None or gen_match is None:
-            raise BackendRunError(
-                f"could not parse MLX throughput metrics from output tail={_tail(output)}"
-            )
-
-        prompt_tokens = int(prompt_match.group("tokens"))
-        prefill_tps = float(prompt_match.group("tps"))
-        decode_tps = float(gen_match.group("tps"))
-        ttft_ms = (prompt_tokens / prefill_tps) * 1000.0 if prefill_tps > 0 else elapsed_ms
-        peak_wired_mem_gb = max(0.0, max(wired_samples) - baseline_wired)
+        metrics = parse_mlx_verbose_metrics(output)
 
         return BenchSample(
-            decode_tps=decode_tps,
-            prefill_tps=prefill_tps,
-            ttft_ms=ttft_ms,
-            peak_wired_mem_gb=peak_wired_mem_gb,
+            decode_tps=metrics.decode_tps,
+            prefill_tps=metrics.prefill_tps,
+            ttft_ms=metrics.ttft_ms,
+            peak_wired_mem_gb=metrics.peak_wired_mem_gb,
             n_predict=n_predict,
             ok=True,
             err="",
         )
 
 
-def _sample_wired_memory(stop: threading.Event, samples: list[float]) -> None:
-    while not stop.is_set():
-        wired_gb = _read_wired_gb()
-        if wired_gb is not None:
-            samples.append(wired_gb)
-        stop.wait(0.1)
-
-
-def _read_wired_gb() -> float | None:
-    try:
-        completed = subprocess.run(
-            ["vm_stat"],
-            text=True,
-            capture_output=True,
-            timeout=2,
-            check=False,
+def parse_mlx_verbose_metrics(output: str) -> MlxVerboseMetrics:
+    prompt_match = _PROMPT_RE.search(output)
+    gen_match = _GEN_RE.search(output)
+    peak_match = _PEAK_MEMORY_RE.search(output)
+    if prompt_match is None or gen_match is None:
+        raise BackendRunError(
+            f"could not parse MLX throughput metrics from --verbose output tail={_tail(output)}"
         )
-    except OSError:
-        return None
-    if completed.returncode != 0:
-        return None
-    page_match = _VM_PAGE_RE.search(completed.stdout)
-    wired_match = _VM_WIRED_RE.search(completed.stdout)
-    if page_match is None or wired_match is None:
-        return None
-    page_size = int(page_match.group("size"))
-    wired_pages = int(wired_match.group("pages"))
-    return (page_size * wired_pages) / (1024**3)
+    if peak_match is None:
+        raise BackendRunError(
+            f"could not parse MLX peak memory from --verbose output tail={_tail(output)}"
+        )
+
+    prompt_tokens = int(prompt_match.group("tokens"))
+    prefill_tps = float(prompt_match.group("tps"))
+    generation_tokens = int(gen_match.group("tokens"))
+    decode_tps = float(gen_match.group("tps"))
+    peak_wired_mem_gb = float(peak_match.group("gb"))
+    if prefill_tps <= 0:
+        raise BackendRunError(
+            "MLX verbose prefill_tps was zero; cannot derive ttft_ms as "
+            "prompt_tokens/prefill_tps"
+        )
+    if decode_tps <= 0:
+        raise BackendRunError("MLX verbose decode_tps was zero")
+
+    return MlxVerboseMetrics(
+        prompt_tokens=prompt_tokens,
+        prefill_tps=prefill_tps,
+        generation_tokens=generation_tokens,
+        decode_tps=decode_tps,
+        ttft_ms=(prompt_tokens / prefill_tps) * 1000.0,
+        peak_wired_mem_gb=peak_wired_mem_gb,
+    )
 
 
 def _model_is_cached_or_local(model: str) -> bool:

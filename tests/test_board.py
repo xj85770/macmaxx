@@ -42,6 +42,9 @@ def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
     assert result.skipped_foreign == 5
     assert len(result.rows) == 2
     assert "42.0000 [banked]" in result.markdown
+    assert "2 [foreign-unverified]" in result.markdown
+    assert "21.0000 [foreign-unverified]" in result.markdown
+    assert "Legend: banked = measured macmaxx result; foreign-unverified" in result.markdown
     assert "BPE" not in result.markdown
     assert "nested-tokenizer" not in result.markdown
     assert "index-model" not in result.markdown

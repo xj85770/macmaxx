@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import statistics
 import time
@@ -12,7 +13,8 @@ from macmaxx.backends.base import Backend, BenchSample, ensure_backend_available
 from macmaxx.backends.mlx import MlxBackend
 from macmaxx.hardware import HardwareProfile, detect_hardware
 
-RUN_DIR = Path("/Users/kingme/vault/runs/macmaxx")
+_TTFT_DERIVED_SOURCE = "derived: prompt_tokens/prefill_tps (not observed first-token wall time)"
+_PEAK_MEMORY_SOURCE = "mlx get_peak_memory via --verbose (per-process)"
 DEFAULT_PROMPT = "Write one concise sentence about local LLM benchmarking."
 METRIC_NAMES = ("decode_tps", "prefill_tps", "ttft_ms", "peak_wired_mem_gb")
 
@@ -39,6 +41,21 @@ def backend_for_name(name: str) -> Backend:
     from macmaxx.backends.base import BackendUnavailable
 
     raise BackendUnavailable(name, "supported iteration-1 backend: mlx")
+
+
+def runs_root() -> Path:
+    override = os.environ.get("MACMAXX_RUNS_DIR")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "vault" / "runs"
+
+
+def default_run_dir() -> Path:
+    return runs_root() / "macmaxx"
+
+
+RUNS_ROOT = runs_root()
+RUN_DIR = default_run_dir()
 
 
 def summarize_values(values: list[float]) -> MetricStats:
@@ -69,7 +86,7 @@ def run_bench(
     iterations: int = 3,
     n_predict: int = 64,
     prompt: str = DEFAULT_PROMPT,
-    run_dir: Path = RUN_DIR,
+    run_dir: Path | None = None,
     hardware: HardwareProfile | None = None,
 ) -> BenchResult:
     if iterations <= 0:
@@ -77,6 +94,7 @@ def run_bench(
     if n_predict <= 0:
         raise ValueError("n_predict must be greater than 0")
 
+    resolved_run_dir = default_run_dir() if run_dir is None else run_dir
     ensure_backend_available(backend)
     warmup = backend.run_decode(model, prompt, n_predict)
     if not warmup.ok:
@@ -99,10 +117,11 @@ def run_bench(
         prompt=prompt,
         hardware=hardware_profile,
         stats=stats,
+        samples=samples,
     )
-    run_dir.mkdir(parents=True, exist_ok=True)
+    resolved_run_dir.mkdir(parents=True, exist_ok=True)
     epoch = int(time.time())
-    path = run_dir / f"bench-{_slug(model)}-{backend.name}-{epoch}.json"
+    path = resolved_run_dir / f"bench-{_slug(model)}-{backend.name}-{epoch}.json"
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return BenchResult(path=path, payload=payload)
 
@@ -115,7 +134,9 @@ def build_result_payload(
     prompt: str,
     hardware: HardwareProfile,
     stats: dict[str, MetricStats],
+    samples: list[BenchSample] | None = None,
 ) -> dict[str, Any]:
+    sample_payloads = [] if samples is None else [_sample_to_payload(sample) for sample in samples]
     return {
         "schema": "macmaxx.bench.v1",
         "trust": "banked",
@@ -133,13 +154,20 @@ def build_result_payload(
         "metrics": {
             "decode_tps": _stats_to_payload(stats["decode_tps"], "tok/s"),
             "prefill_tps": _stats_to_payload(stats["prefill_tps"], "tok/s"),
-            "ttft_ms": _stats_to_payload(stats["ttft_ms"], "ms"),
+            "ttft_ms": _stats_to_payload(
+                stats["ttft_ms"],
+                "ms",
+                source=_TTFT_DERIVED_SOURCE,
+                method=_TTFT_DERIVED_SOURCE,
+            ),
             "peak_wired_mem_gb": _stats_to_payload(
                 stats["peak_wired_mem_gb"],
                 "GB",
-                method="vm_stat wired delta during mlx_lm.generate process",
+                source=_PEAK_MEMORY_SOURCE,
+                method=_PEAK_MEMORY_SOURCE,
             ),
         },
+        "samples": sample_payloads,
     }
 
 
@@ -172,18 +200,38 @@ def infer_quant(model: str) -> str:
     return "-"
 
 
-def _stats_to_payload(stats: MetricStats, unit: str, method: str | None = None) -> dict[str, Any]:
+def _stats_to_payload(
+    stats: MetricStats,
+    unit: str,
+    source: str = "timed bench samples",
+    method: str | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "min": _tagged_number(stats.minimum, unit, "banked", "timed bench samples"),
-        "p50": _tagged_number(stats.p50, unit, "banked", "timed bench samples"),
-        "mean": _tagged_number(stats.mean, unit, "banked", "timed bench samples"),
-        "max": _tagged_number(stats.maximum, unit, "banked", "timed bench samples"),
-        "stddev": _tagged_number(stats.stddev, unit, "banked", "timed bench samples"),
-        "count": _tagged_number(stats.count, "samples", "banked", "timed bench samples"),
+        "min": _tagged_number(stats.minimum, unit, "banked", source),
+        "p50": _tagged_number(stats.p50, unit, "banked", source),
+        "mean": _tagged_number(stats.mean, unit, "banked", source),
+        "max": _tagged_number(stats.maximum, unit, "banked", source),
+        "stddev": _tagged_number(stats.stddev, unit, "banked", source),
+        "count": _tagged_number(stats.count, "samples", "banked", source),
     }
     if method is not None:
         payload["method"] = method
     return payload
+
+
+def _sample_to_payload(sample: BenchSample) -> dict[str, Any]:
+    return {
+        "decode_tps": _tagged_number(sample.decode_tps, "tok/s", "banked", "timed bench sample"),
+        "prefill_tps": _tagged_number(sample.prefill_tps, "tok/s", "banked", "timed bench sample"),
+        "ttft_ms": _tagged_number(sample.ttft_ms, "ms", "banked", _TTFT_DERIVED_SOURCE),
+        "peak_wired_mem_gb": _tagged_number(
+            sample.peak_wired_mem_gb,
+            "GB",
+            "banked",
+            _PEAK_MEMORY_SOURCE,
+        ),
+        "n_predict": _tagged_number(sample.n_predict, "tokens", "banked", "input"),
+    }
 
 
 def _tagged_number(value: float | int, unit: str, trust: str, source: str) -> dict[str, Any]:

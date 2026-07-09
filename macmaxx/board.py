@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from macmaxx.bench import infer_quant
+from macmaxx.bench import default_run_dir, infer_quant, runs_root
 
-RUNS_ROOT = Path("/Users/kingme/vault/runs")
-LEADERBOARD_PATH = RUNS_ROOT / "macmaxx" / "leaderboard.md"
+RUNS_ROOT = runs_root()
+LEADERBOARD_PATH = default_run_dir() / "leaderboard.md"
 _DENIED_JSON_FILENAMES = {
     "tokenizer.json",
     "tokenizer_config.json",
@@ -44,13 +44,17 @@ class BoardResult:
 
 
 def build_leaderboard(
-    scan_root: Path = RUNS_ROOT,
-    output_path: Path = LEADERBOARD_PATH,
+    scan_root: Path | None = None,
+    output_path: Path | None = None,
 ) -> BoardResult:
     rows: list[LeaderboardRow] = []
     skipped_foreign = 0
+    resolved_scan_root = runs_root() if scan_root is None else scan_root
+    resolved_output_path = (
+        default_run_dir() / "leaderboard.md" if output_path is None else output_path
+    )
 
-    json_paths = sorted(scan_root.glob("**/*.json")) if scan_root.exists() else []
+    json_paths = sorted(resolved_scan_root.glob("**/*.json")) if resolved_scan_root.exists() else []
 
     for path in json_paths:
         if _is_denied_json_filename(path):
@@ -70,12 +74,12 @@ def build_leaderboard(
 
     grouped = _best_rows(rows)
     markdown = render_markdown(grouped, skipped_foreign)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(markdown + "\n")
+    resolved_output_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_output_path.write_text(markdown + "\n")
     return BoardResult(
         rows=grouped,
         skipped_foreign=skipped_foreign,
-        output_path=output_path,
+        output_path=resolved_output_path,
         markdown=markdown,
     )
 
@@ -93,7 +97,7 @@ def render_markdown(rows: list[LeaderboardRow], skipped_foreign: int) -> str:
         trust = _normalize_trust(row.trust)
         lines.append(
             "| "
-            f"{index} [banked] | "
+            f"{index} [{trust}] | "
             f"{_escape(row.model)} | "
             f"{_escape(row.backend)} | "
             f"{_escape(row.quant)} | "
@@ -109,6 +113,9 @@ def render_markdown(rows: list[LeaderboardRow], skipped_foreign: int) -> str:
         )
     lines.extend(
         [
+            "",
+            "Legend: banked = measured macmaxx result; foreign-unverified = imported "
+            "unverified result; projected = estimate.",
             "",
             f"Skipped foreign_json_without_tps: {skipped_foreign} [banked scan]",
         ]
@@ -148,7 +155,7 @@ def _row_from_macmaxx(data: dict[str, Any], path: Path) -> LeaderboardRow | None
     backend = str(data.get("backend", "unknown"))
     quant = str(data.get("quant") or infer_quant(model))
     box = str(data.get("box", "unknown"))
-    trust = str(data.get("trust", "banked"))
+    trust = _normalize_trust(str(data.get("trust", "banked")))
     return LeaderboardRow(
         model=model,
         backend=backend,
@@ -176,7 +183,7 @@ def _row_from_foreign(data: dict[str, Any], path: Path) -> LeaderboardRow | None
     backend = _first_clean_scalar(data, ("backend", "engine"), "foreign")
     quant = _first_clean_scalar(data, ("quant",), infer_quant(model))
     box = _first_clean_scalar(data, ("box", "host"), "unknown")
-    trust = _normalize_trust(str(data.get("trust", "banked")))
+    trust = "banked" if data.get("trust") == "banked" else "foreign-unverified"
     return LeaderboardRow(
         model=model,
         backend=backend or "foreign",
@@ -255,9 +262,11 @@ def _fmt_optional(value: float | None, trust: str) -> str:
 
 def _normalize_trust(value: str) -> str:
     lowered = value.lower()
-    if lowered == "projected":
-        return "projected"
-    return "banked"
+    if lowered in {"banked", "projected", "foreign-unverified"}:
+        return lowered
+    if lowered in {"foreign_unverified", "unverified", "foreign"}:
+        return "foreign-unverified"
+    return "foreign-unverified"
 
 
 def _escape(value: str) -> str:

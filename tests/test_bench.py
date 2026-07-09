@@ -55,7 +55,17 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
     assert result.payload["trust"] == "banked"
     assert result.payload["metrics"]["decode_tps"]["p50"]["value"] == 20.0
     assert result.payload["metrics"]["decode_tps"]["p50"]["trust"] == "banked"
+    assert (
+        result.payload["metrics"]["ttft_ms"]["method"]
+        == "derived: prompt_tokens/prefill_tps (not observed first-token wall time)"
+    )
+    assert (
+        result.payload["metrics"]["peak_wired_mem_gb"]["method"]
+        == "mlx get_peak_memory via --verbose (per-process)"
+    )
     assert result.payload["config"]["n_predict"]["value"] == 8
+    assert len(result.payload["samples"]) == 3
+    assert result.payload["samples"][0]["decode_tps"]["value"] == 10.0
 
 
 def _sample(decode_tps: float) -> BenchSample:

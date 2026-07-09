@@ -39,7 +39,8 @@ macmaxx ceiling --model /path/to/cached-mlx-model --backend mlx --bw 287 --bw-pa
 ```
 
 Compute a memory-bound decode ceiling from model size plus supplied or measured
-bandwidth. Use `--measure-bw` only when the local shed script is installed.
+bandwidth. The needed shed scripts are vendored, so this works out-of-the-box;
+set `$MACMAXX_SHED_DIR` to override them.
 
 ```sh
 macmaxx kv-sweep --model /path/to/cached-mlx-model --backend mlx --levels 512,2000,6000 -n 2 --json
@@ -58,7 +59,8 @@ macmaxx sstream --model /path/to/cached-mlx-model --backend mlx --ram-gb 96 --nv
 ```
 
 Estimate SSD-streamed inference limits from model size, RAM budget, and NVMe
-bandwidth.
+bandwidth. The physics-floor helper is vendored, so no external shed checkout is
+required; set `$MACMAXX_SHED_DIR` to override it.
 
 ```sh
 macmaxx econ --model /path/to/cached-mlx-model --backend mlx --power-w 45 --kwh-cost 0.20 --json
@@ -73,6 +75,11 @@ macmaxx skill print
 
 Print the agent `SKILL.md`. `macmaxx skill install --dir /path/to/skills` writes
 the same skill into a skills directory.
+
+## Vendored
+
+`shed/` contains `physics-floor.py`, `gguf-meta.py`, and `membw_read.c` vendored
+from the kingship instrument shed.
 
 ## Honesty Model
 

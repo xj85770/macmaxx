@@ -19,6 +19,14 @@ from macmaxx.ceiling import (
 )
 
 
+def test_resolve_shed_script_finds_vendored_shed(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.delenv("MACMAXX_SHED_DIR", raising=False)
+
+    path = ceiling.resolve_shed_script("physics-floor.py")
+
+    assert path == Path(ceiling.__file__).parent / "shed" / "physics-floor.py"
+
+
 def test_analyze_model_treats_missing_moe_metadata_as_dense(tmp_path: Path) -> None:
     model_dir = tmp_path / "dense-model"
     model_dir.mkdir()

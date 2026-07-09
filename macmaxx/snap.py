@@ -227,8 +227,8 @@ def board_card_spec(result: BoardResult) -> CardSpec:
             chip=_chip_label("Apple silicon"),
             headline=HeadlineSpec("no entries", "leaderboard scan found no results", "suspect"),
             rows=[
-                CardRow("output", str(result.output_path), "banked"),
-                CardRow("skipped foreign JSON", str(result.skipped_foreign), "banked"),
+                CardRow("output", str(result.output_path), None),
+                CardRow("skipped foreign JSON", str(result.skipped_foreign), None),
             ],
         )
 
@@ -241,7 +241,7 @@ def board_card_spec(result: BoardResult) -> CardSpec:
         )
         for index, row in enumerate(rows[1:6], start=2)
     ]
-    card_rows.append(CardRow("skipped foreign JSON", str(result.skipped_foreign), "banked"))
+    card_rows.append(CardRow("skipped foreign JSON", str(result.skipped_foreign), None))
     return CardSpec(
         title="macmaxx · board",
         subtitle="leaderboard · best decode per model/backend/box",
@@ -614,6 +614,10 @@ def _display_title(title: str) -> str:
 
 def _chip_label(value: object) -> str:
     text = str(value) if value not in (None, "") else "Apple silicon"
+    # Prefer the marketing chip name (e.g. "Apple M5 Max") over the full box
+    # string ("MacBook Pro (Mac17,6) / Apple M5 Max") so the chip never ellipsizes.
+    if "/" in text:
+        text = text.rsplit("/", maxsplit=1)[-1].strip()
     return f"{text} · {date.today().isoformat()}"
 
 

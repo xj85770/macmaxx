@@ -20,6 +20,16 @@ from macmaxx.econ import EconError, EconNoBenchError, print_econ_human, run_econ
 from macmaxx.hardware import detect_hardware
 from macmaxx.kvsweep import parse_levels, print_kv_sweep_human, run_kv_sweep
 from macmaxx.skill import SkillInstallError, install_skill, skill_markdown
+from macmaxx.snap import (
+    CardSpec,
+    bench_card_spec,
+    board_card_spec,
+    ceiling_card_spec,
+    econ_card_spec,
+    kv_sweep_card_spec,
+    render_card,
+    sstream_card_spec,
+)
 from macmaxx.sstream import SStreamError, print_sstream_human, run_sstream
 
 
@@ -66,9 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_ACTIVE_POWER_W,
         help="assumed active power in watts for projected energy/token",
     )
+    bench.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     bench.set_defaults(handler=_handle_bench)
 
     board = subparsers.add_parser("board", parents=[json_parent], help="build leaderboard")
+    board.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     board.set_defaults(handler=_handle_board)
 
     ceiling = subparsers.add_parser("ceiling", parents=[json_parent], help="compute decode ceiling")
@@ -87,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="cpu",
         help="path represented by --bw; gpu only with an explicitly supplied GPU bandwidth",
     )
+    ceiling.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     ceiling.set_defaults(handler=_handle_ceiling)
 
     sstream = subparsers.add_parser(
@@ -126,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="RAM budget in GB; defaults to 0.85 * detected unified RAM",
     )
+    sstream.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     sstream.set_defaults(handler=_handle_sstream)
 
     kv_sweep = subparsers.add_parser(
@@ -146,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated tokens",
     )
     kv_sweep.add_argument("-n", "--iterations", type=int, default=2, help="timed iterations")
+    kv_sweep.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     kv_sweep.set_defaults(handler=_handle_kv_sweep)
 
     econ = subparsers.add_parser(
@@ -171,6 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.20,
         help="assumed electricity price in USD/kWh",
     )
+    econ.add_argument("--snap", action="store_true", help="render a shareable PNG result card")
     econ.set_defaults(handler=_handle_econ)
 
     skill = subparsers.add_parser("skill", help="print or install the macmaxx agent skill")
@@ -237,6 +253,8 @@ def _handle_bench(args: argparse.Namespace) -> int:
         print(json.dumps(result.payload, indent=2, sort_keys=True))
     else:
         print(print_bench_human(result))
+    if args.snap:
+        _print_snap(bench_card_spec(result))
     return 0
 
 
@@ -265,6 +283,8 @@ def _handle_board(args: argparse.Namespace) -> int:
         )
     else:
         print(result.markdown)
+    if args.snap:
+        _print_snap(board_card_spec(result))
     return 0
 
 
@@ -287,6 +307,8 @@ def _handle_ceiling(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         print(print_ceiling_human(result))
+    if args.snap:
+        _print_snap(ceiling_card_spec(result))
     return 0
 
 
@@ -314,6 +336,8 @@ def _handle_sstream(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         print(print_sstream_human(result))
+    if args.snap:
+        _print_snap(sstream_card_spec(result))
     return 0
 
 
@@ -342,6 +366,8 @@ def _handle_kv_sweep(args: argparse.Namespace) -> int:
         print(json.dumps(result.payload, indent=2, sort_keys=True))
     else:
         print(print_kv_sweep_human(result))
+    if args.snap:
+        _print_snap(kv_sweep_card_spec(result))
     return 0
 
 
@@ -367,6 +393,8 @@ def _handle_econ(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         print(print_econ_human(result))
+    if args.snap:
+        _print_snap(econ_card_spec(result))
     return 0
 
 
@@ -405,3 +433,12 @@ def _handle_ceiling_error(command: str, exc: CeilingError) -> int:
         return 1
     print(f"{command} failed: {message}", file=sys.stderr)
     return 1
+
+
+def _print_snap(spec: CardSpec) -> None:
+    try:
+        path = render_card(spec)
+    except Exception as exc:
+        print(f"snap failed: {exc}", file=sys.stderr)
+        return
+    print(f"snap: {path}")

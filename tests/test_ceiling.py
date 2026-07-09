@@ -1,0 +1,79 @@
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from macmaxx.ceiling import BYTES_PER_GB, analyze_model, parse_physics_ceiling_tps
+
+
+def test_analyze_model_treats_missing_moe_metadata_as_dense(tmp_path: Path) -> None:
+    model_dir = tmp_path / "dense-model"
+    model_dir.mkdir()
+    weight_path = model_dir / "model.safetensors"
+    _write_safetensors(weight_path, {"model.embed_tokens.weight": 100})
+
+    estimate = analyze_model(str(model_dir))
+    expected_gb = weight_path.stat().st_size / BYTES_PER_GB
+
+    assert estimate.note == "treated as dense (no MoE metadata found)"
+    assert estimate.total_gb.value == pytest.approx(expected_gb)
+    assert estimate.hot_gb.value == pytest.approx(expected_gb)
+    assert estimate.routed_gb.value == 0.0
+    assert estimate.active_gb.value == pytest.approx(expected_gb)
+    assert estimate.active_gb.trust == "banked"
+
+
+def test_analyze_model_estimates_safetensors_moe_split(tmp_path: Path) -> None:
+    model_dir = tmp_path / "moe-model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps({"num_experts": 4, "num_experts_per_tok": 2})
+    )
+    weight_path = model_dir / "model.safetensors"
+    _write_safetensors(
+        weight_path,
+        {
+            "model.embed_tokens.weight": 100,
+            "model.layers.0.mlp.experts.0.gate_proj.weight": 80,
+            "model.layers.0.mlp.experts.1.gate_proj.weight": 80,
+        },
+    )
+
+    estimate = analyze_model(str(model_dir))
+    total_gb = weight_path.stat().st_size / BYTES_PER_GB
+    routed_total_gb = total_gb * (160 / 260)
+    expected_hot_gb = total_gb - routed_total_gb
+    expected_active_routed_gb = routed_total_gb * (2 / 4)
+
+    assert estimate.moe is not None
+    assert estimate.moe.experts == 4
+    assert estimate.moe.experts_per_tok == 2
+    assert estimate.hot_gb.value == pytest.approx(expected_hot_gb)
+    assert estimate.routed_gb.value == pytest.approx(expected_active_routed_gb)
+    assert estimate.active_gb.value == pytest.approx(expected_hot_gb + expected_active_routed_gb)
+    assert estimate.active_gb.trust == "projected"
+
+
+def test_parse_physics_ceiling_tps() -> None:
+    stdout = """
+Physics CEILING (memory-bound decode throughput): 287 GB/s / 12.4 GB/tok = 23.1 t/s max
+
+Speculative-decoding ceiling (lossless IF verify is exact):
+"""
+
+    assert parse_physics_ceiling_tps(stdout) == 23.1
+
+
+def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:
+    header: dict[str, object] = {}
+    offset = 0
+    for name, byte_size in tensors.items():
+        header[name] = {
+            "dtype": "U8",
+            "shape": [byte_size],
+            "data_offsets": [offset, offset + byte_size],
+        }
+        offset += byte_size
+    header_bytes = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + (b"\0" * offset))

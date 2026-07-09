@@ -14,7 +14,7 @@ def test_hardware_json_routing(monkeypatch, capsys) -> None:  # type: ignore[no-
 
 
 def test_stub_exits_2(capsys) -> None:  # type: ignore[no-untyped-def]
-    assert cli.main(["ceiling"]) == 2
+    assert cli.main(["kv-sweep"]) == 2
     captured = capsys.readouterr()
     assert "not implemented until iter 2" in captured.out
 

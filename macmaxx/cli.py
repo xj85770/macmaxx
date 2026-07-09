@@ -8,6 +8,7 @@ from typing import cast
 
 from macmaxx.bench import DEFAULT_PROMPT, backend_for_name, print_bench_human, run_bench
 from macmaxx.board import build_leaderboard
+from macmaxx.ceiling import print_ceiling_human, run_ceiling
 from macmaxx.hardware import detect_hardware
 
 
@@ -48,8 +49,19 @@ def build_parser() -> argparse.ArgumentParser:
     board = subparsers.add_parser("board", parents=[json_parent], help="build leaderboard")
     board.set_defaults(handler=_handle_board)
 
+    ceiling = subparsers.add_parser("ceiling", parents=[json_parent], help="compute decode ceiling")
+    ceiling.add_argument(
+        "--model",
+        required=True,
+        help="local path or already-cached Hugging Face model id",
+    )
+    ceiling.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    bw_group = ceiling.add_mutually_exclusive_group()
+    bw_group.add_argument("--bw", type=float, help="read bandwidth in GB/s")
+    bw_group.add_argument("--measure-bw", action="store_true", help="run membw_read first")
+    ceiling.set_defaults(handler=_handle_ceiling)
+
     for name, iteration in (
-        ("ceiling", 2),
         ("kv-sweep", 2),
         ("sstream", 3),
         ("econ", 3),
@@ -121,6 +133,25 @@ def _handle_board(args: argparse.Namespace) -> int:
         )
     else:
         print(result.markdown)
+    return 0
+
+
+def _handle_ceiling(args: argparse.Namespace) -> int:
+    try:
+        result = run_ceiling(
+            model=args.model,
+            backend=args.backend,
+            bw_gbps=args.bw,
+            measure_bw=args.measure_bw,
+        )
+    except Exception as exc:
+        print(f"ceiling failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(print_ceiling_human(result))
     return 0
 
 

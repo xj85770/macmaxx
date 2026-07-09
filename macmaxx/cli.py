@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import cast
 
+from macmaxx.backends.base import BackendRunError, BackendUnavailable
 from macmaxx.bench import (
     DEFAULT_ACTIVE_POWER_W,
     DEFAULT_PROMPT,
@@ -14,12 +15,12 @@ from macmaxx.bench import (
     run_bench,
 )
 from macmaxx.board import build_leaderboard
-from macmaxx.ceiling import print_ceiling_human, run_ceiling
-from macmaxx.econ import EconNoBenchError, print_econ_human, run_econ
+from macmaxx.ceiling import CeilingError, print_ceiling_human, run_ceiling
+from macmaxx.econ import EconError, EconNoBenchError, print_econ_human, run_econ
 from macmaxx.hardware import detect_hardware
 from macmaxx.kvsweep import parse_levels, print_kv_sweep_human, run_kv_sweep
 from macmaxx.skill import SkillInstallError, install_skill, skill_markdown
-from macmaxx.sstream import print_sstream_human, run_sstream
+from macmaxx.sstream import SStreamError, print_sstream_human, run_sstream
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -189,7 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _handle_hardware(args: argparse.Namespace) -> int:
-    hardware = detect_hardware()
+    try:
+        hardware = detect_hardware()
+    except Exception as exc:
+        print(f"hardware failed: {exc}", file=sys.stderr)
+        return 1
+
     if args.json:
         print(json.dumps(hardware.to_dict(), indent=2, sort_keys=True))
         return 0
@@ -214,6 +220,15 @@ def _handle_bench(args: argparse.Namespace) -> int:
             prompt=args.prompt,
             active_power_w=args.power_w,
         )
+    except BackendUnavailable as exc:
+        print(f"bench backend unavailable: {exc}", file=sys.stderr)
+        return 2
+    except BackendRunError as exc:
+        print(f"bench backend run failed: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"bench invalid input: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:
         print(f"bench failed: {exc}", file=sys.stderr)
         return 1
@@ -226,7 +241,12 @@ def _handle_bench(args: argparse.Namespace) -> int:
 
 
 def _handle_board(args: argparse.Namespace) -> int:
-    result = build_leaderboard()
+    try:
+        result = build_leaderboard()
+    except Exception as exc:
+        print(f"board failed: {exc}", file=sys.stderr)
+        return 1
+
     if args.json:
         print(
             json.dumps(
@@ -257,6 +277,8 @@ def _handle_ceiling(args: argparse.Namespace) -> int:
             measure_bw=args.measure_bw,
             bw_path=args.bw_path,
         )
+    except CeilingError as exc:
+        return _handle_ceiling_error("ceiling", exc)
     except Exception as exc:
         print(f"ceiling failed: {exc}", file=sys.stderr)
         return 1
@@ -279,6 +301,11 @@ def _handle_sstream(args: argparse.Namespace) -> int:
             measure_nvme=args.measure_nvme,
             ram_gb=args.ram_gb,
         )
+    except SStreamError as exc:
+        print(f"sstream failed: {exc}", file=sys.stderr)
+        return 1
+    except CeilingError as exc:
+        return _handle_ceiling_error("sstream", exc)
     except Exception as exc:
         print(f"sstream failed: {exc}", file=sys.stderr)
         return 1
@@ -298,6 +325,15 @@ def _handle_kv_sweep(args: argparse.Namespace) -> int:
             levels=args.levels,
             iterations=args.iterations,
         )
+    except BackendUnavailable as exc:
+        print(f"kv-sweep backend unavailable: {exc}", file=sys.stderr)
+        return 2
+    except BackendRunError as exc:
+        print(f"kv-sweep backend run failed: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"kv-sweep invalid input: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:
         print(f"kv-sweep failed: {exc}", file=sys.stderr)
         return 1
@@ -320,6 +356,9 @@ def _handle_econ(args: argparse.Namespace) -> int:
     except EconNoBenchError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    except EconError as exc:
+        print(f"econ failed: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:
         print(f"econ failed: {exc}", file=sys.stderr)
         return 1
@@ -351,3 +390,18 @@ def _handle_skill_missing(args: argparse.Namespace) -> int:
     del args
     print("skill: choose one of: print, install", file=sys.stderr)
     return 2
+
+
+def _handle_ceiling_error(command: str, exc: CeilingError) -> int:
+    message = str(exc)
+    if message.startswith("model not found on disk"):
+        print(f"{command} model not found: {message}", file=sys.stderr)
+        return 2
+    if message.startswith("required shed script missing"):
+        print(f"{command} missing shed script: {message}", file=sys.stderr)
+        return 2
+    if message.startswith("physics-floor.py failed"):
+        print(f"{command} physics-floor non-zero exit: {message}", file=sys.stderr)
+        return 1
+    print(f"{command} failed: {message}", file=sys.stderr)
+    return 1

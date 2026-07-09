@@ -19,6 +19,15 @@ def test_skill_print_outputs_real_subcommands(capsys) -> None:  # type: ignore[n
         "econ",
     ):
         assert f"macmaxx {command}" in captured.out
+    for trust in (
+        "banked",
+        "projected",
+        "foreign-unverified",
+        "reference",
+        "user-supplied",
+        "suspect",
+    ):
+        assert f"`{trust}`" in captured.out
 
 
 def test_skill_install_writes_skill_md(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]

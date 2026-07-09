@@ -52,6 +52,12 @@ def test_fits_in_ram_prints_message_and_emits_no_stream_number(
     assert "stream_ceiling_tps" not in human
     assert "stream_ceiling_tps" not in payload
     assert "nvme_bw" not in payload
+    assert "resident_gb" in payload
+    assert "overflow_gb" in payload
+    assert "streamed_gb_per_token" in payload
+    assert "resident_gb" not in payload["streaming_model"]
+    assert "overflow_gb" not in payload["streaming_model"]
+    assert "streamed_gb_per_token" not in payload["streaming_model"]
 
 
 def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
@@ -87,6 +93,9 @@ def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
     assert measured.nvme_bw is not None
     assert measured.nvme_bw.value == 7.5
     assert measured.nvme_bw.trust == "banked"
+    payload = measured.to_dict()
+    assert payload["nvme_measurement"]["bytes_read"]["value"] == 100
+    assert payload["nvme_measurement"]["elapsed_s"]["value"] == 1.0
     assert measured.stream_ceiling_tps is not None
     assert measured.stream_ceiling_tps.trust == "projected"
 

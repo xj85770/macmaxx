@@ -1,54 +1,103 @@
 # macmaxx
 
-`macmaxx` is an M5-Mac-native local LLM inference benchmark and leaderboard CLI. Iteration 1 is MLX-first: it detects this Mac, runs median-of-N decode benchmarks for cached MLX models, and builds a markdown leaderboard from run JSON under `/Users/kingme/vault/runs/`.
+`macmaxx` is a Python 3.12+ CLI for local Mac LLM benchmarking, ceiling estimates,
+leaderboards, SSD-streaming estimates, and projected token-cost comparisons.
 
 ## Install
 
 From a clean clone:
 
 ```sh
-python -m pip install -e .
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 ```
 
-## Iteration-1 Commands
+Or run without installing, from the repo root:
+
+```sh
+python3 -m macmaxx <cmd>
+```
+
+## Commands
+
+Each command also works as `python3 -m macmaxx ...` from the repo root.
 
 ```sh
 macmaxx hardware --json
 ```
 
-Example shape:
-
-```json
-{
-  "chip": {"value": "Apple M5 Max", "source": "measured", "trust": "banked"},
-  "ram_gb": {"value": 128.0, "source": "measured", "trust": "banked", "unit": "GB"},
-  "memory_bandwidth_gbps": {
-    "value": null,
-    "source": "projected",
-    "trust": "projected",
-    "unit": "GB/s",
-    "note": "spec-sheet placeholder; iter2 gate: membw_read"
-  }
-}
-```
+Detect this Mac and print tagged hardware facts.
 
 ```sh
-macmaxx bench --model /path/to/cached-mlx-model --backend mlx -n 3 --json
+macmaxx bench --model /path/to/cached-mlx-model --backend mlx -n 3 --n-predict 64 --json
 ```
 
-This runs one warmup plus `3 [banked]` timed iterations. It refuses to download a model implicitly; pass a local model path or a Hugging Face model id that is already present in `~/.cache/huggingface/hub`.
+Run a local decode benchmark. Pass a local model path or an already-cached model id;
+`macmaxx` does not download models implicitly.
 
 ```sh
-macmaxx board
+macmaxx ceiling --model /path/to/cached-mlx-model --backend mlx --bw 287 --bw-path cpu --json
 ```
 
-This scans `/Users/kingme/vault/runs/**/*.json`, skips foreign JSON without a recognizable tokens-per-second field, writes `/Users/kingme/vault/runs/macmaxx/leaderboard.md`, and prints the same markdown.
+Compute a memory-bound decode ceiling from model size plus supplied or measured
+bandwidth. Use `--measure-bw` only when the local shed script is installed.
+
+```sh
+macmaxx kv-sweep --model /path/to/cached-mlx-model --backend mlx --levels 512,2000,6000 -n 2 --json
+```
+
+Run a context-length degradation sweep.
+
+```sh
+macmaxx board --json
+```
+
+Scan the runs directory and build the markdown leaderboard.
+
+```sh
+macmaxx sstream --model /path/to/cached-mlx-model --backend mlx --ram-gb 96 --nvme-bw 6 --json
+```
+
+Estimate SSD-streamed inference limits from model size, RAM budget, and NVMe
+bandwidth.
+
+```sh
+macmaxx econ --model /path/to/cached-mlx-model --backend mlx --power-w 45 --kwh-cost 0.20 --json
+```
+
+Compare projected local energy-only token cost against editable cloud reference
+rates using the latest matching `macmaxx bench` result.
+
+```sh
+macmaxx skill print
+```
+
+Print the agent `SKILL.md`. `macmaxx skill install --dir /path/to/skills` writes
+the same skill into a skills directory.
 
 ## Honesty Model
 
-Every load-bearing number printed by `macmaxx` is tagged:
+Every load-bearing number is tagged:
 
-- `banked`: measured by this run or by an existing run artifact.
-- `projected`: an estimate or placeholder with the gate named.
+- `banked`: measured by macmaxx or by a local filesystem scan.
+- `projected`: derived from assumptions or fallback models.
+- `foreign-unverified`: imported JSON with recognizable throughput but no
+  macmaxx provenance.
+- `reference`: reference data such as editable cloud list-price rows; verify it
+  before relying on it.
+- `user-supplied`: a value supplied explicitly by the operator.
+- `suspect`: present but not reliable enough for a banked claim.
 
-Iteration 1 does not call the shed scripts. Memory bandwidth is explicitly projected until iteration 2 wires `membw_read`. Peak memory is reported as peak wired unified memory, never VRAM.
+Do not treat projected, reference, foreign-unverified, user-supplied, or suspect
+values as measured local results.
+
+## 790 NVMe Note
+
+`macmaxx sstream` is projected until it is run on the real 790 NVMe drive with an
+uncached large file:
+
+```sh
+macmaxx sstream --model /path/to/cached-mlx-model --backend mlx --ram-gb 96 --measure-nvme --nvme-file /Volumes/790/large-file.bin --json
+```
+
+The `--nvme-file` input should be an existing large file on the real drive.
+Do not quote the default `--nvme-bw` estimate as a measured 790 result.

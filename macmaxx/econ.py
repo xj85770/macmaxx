@@ -114,7 +114,10 @@ class EconResult:
                         rate / self.local_usd_per_1m_output_tokens,
                         "x",
                         "projected",
-                        "reference cloud list price divided by projected local cost",
+                        (
+                            "energy-only local cost (no hardware amortization/idle power) vs "
+                            "UNVERIFIED cloud list price"
+                        ),
                     ),
                 }
                 for name, rate in self.cloud_rates.items()

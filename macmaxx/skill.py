@@ -17,6 +17,26 @@ and leaderboard work. Treat it as localmaxxing infrastructure: it measures or
 projects local model behavior on this Mac, writes run JSON under the configured
 runs directory, and keeps honesty tags visible.
 
+## Honesty Model
+
+Keep trust tags intact. The real emitted tags are:
+
+- `banked`: measured by macmaxx or by a local filesystem scan.
+- `projected`: derived from assumptions, such as power watts, bandwidth
+  fallbacks, RAM budgets, tokenizer fallbacks, or physics ceilings.
+- `foreign-unverified`: imported JSON with recognizable throughput but no
+  macmaxx provenance.
+- `reference`: reference data such as editable cloud list-price rows; verify
+  before relying on it.
+- `user-supplied`: a value supplied explicitly by the operator, such as
+  `--bw`, `--ram-gb`, or similar flags.
+- `suspect`: emitted data is present but not reliable enough for a banked claim,
+  such as missing backend memory data, failed sweep levels, or cache-suspect
+  NVMe measurements.
+
+Do not invent benchmark data. If a command says to run `macmaxx bench` first,
+run it or stop and report that the required banked data is missing.
+
 ## Commands
 
 - `macmaxx hardware`: detect this Mac and print tagged hardware facts.
@@ -30,18 +50,6 @@ runs directory, and keeps honesty tags visible.
 - `macmaxx sstream --model M --backend mlx`: estimate SSD-streaming inference limits.
 - `macmaxx econ --model M --backend mlx`: compare projected local energy cost
   per 1M output tokens against editable cloud reference rates.
-
-## Honesty Model
-
-Keep trust tags intact. `banked` means measured by macmaxx or the local
-filesystem scan. `projected` means derived from assumptions, such as power
-watts, bandwidth fallbacks, RAM budgets, or physics ceilings.
-`foreign-unverified` means imported JSON with recognizable throughput but no
-macmaxx provenance. Cloud rates in `econ` are `reference`, not banked, and must
-be verified before relying on them.
-
-Do not invent benchmark data. If a command says to run `macmaxx bench` first,
-run it or stop and report that the required banked data is missing.
 
 ## Examples
 

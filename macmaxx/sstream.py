@@ -30,7 +30,10 @@ DEFAULT_NVME_BW_SOURCE = (
     "when it lands (gate)."
 )
 RAM_HEADROOM_FRACTION = 0.85
-STREAMING_MODEL_SOURCE = "projected: first-order proportional active-weight overflow model"
+STREAMING_MODEL_SOURCE = (
+    "first-order: assumes overflow spread uniformly across hot+routed weights; "
+    "a real loader pins hot weights so this over-estimates streamed bytes"
+)
 MEASURE_FILE_BYTES = 2 * 1024 * 1024 * 1024
 MEASURE_BLOCK_BYTES = 16 * 1024 * 1024
 MIN_MEASURE_FILE_BYTES = 1 * 1024 * 1024 * 1024
@@ -73,29 +76,11 @@ class StreamingModelEstimate:
                 "projected",
                 RAM_HEADROOM_SOURCE,
             ),
-            "resident_gb": _tagged_dict(
-                self.resident_gb,
-                "GB",
-                "projected",
-                RAM_HEADROOM_SOURCE,
-            ),
-            "overflow_gb": _tagged_dict(
-                self.overflow_gb,
-                "GB",
-                "projected",
-                RAM_HEADROOM_SOURCE,
-            ),
             "overflow_fraction": {
                 "value": self.overflow_fraction,
                 "trust": "projected",
                 "source": "overflow_gb / total_gb",
             },
-            "streamed_gb_per_token": _tagged_dict(
-                self.streamed_gb_per_token,
-                "GB/token",
-                "projected",
-                self.source,
-            ),
         }
 
 
@@ -107,6 +92,25 @@ class NvmeReadMeasurement:
     elapsed_s: float
     source: str
     trust: Trust = "banked"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "gbps": _tagged_dict(self.gbps, "GB/s", self.trust, self.source),
+            "path": {
+                "value": str(self.path),
+                "unit": "path",
+                "trust": self.trust,
+                "source": self.source,
+            },
+            "bytes_read": _tagged_dict(self.bytes_read, "bytes", self.trust, self.source),
+            "elapsed_s": _tagged_dict(self.elapsed_s, "s", self.trust, self.source),
+        }
+
+
+@dataclass(frozen=True)
+class ResolvedNvmeBandwidth:
+    bandwidth: TaggedNumber
+    measurement: NvmeReadMeasurement | None
 
 
 @dataclass(frozen=True)
@@ -132,6 +136,7 @@ class SStreamResult:
     ram_budget_gb: TaggedNumber
     streaming_model: StreamingModelEstimate
     nvme_bw: TaggedNumber | None
+    nvme_measurement: NvmeReadMeasurement | None
     stream_ceiling_tps: TaggedNumber | None
     physics_stdout: str | None
     inverse_table: tuple[InverseStreamRow, ...]
@@ -174,6 +179,8 @@ class SStreamResult:
             )
         if self.nvme_bw is not None:
             payload["nvme_bw"] = self.nvme_bw.to_dict()
+        if self.nvme_measurement is not None:
+            payload["nvme_measurement"] = self.nvme_measurement.to_dict()
         if self.stream_ceiling_tps is not None:
             payload["stream_ceiling_tps"] = self.stream_ceiling_tps.to_dict()
         if self.physics_stdout is not None:
@@ -213,12 +220,13 @@ def run_sstream(
             ram_budget_gb=ram_budget,
             streaming_model=streaming_model,
             nvme_bw=None,
+            nvme_measurement=None,
             stream_ceiling_tps=None,
             physics_stdout=None,
             inverse_table=(),
         )
 
-    nvme_bw = resolve_nvme_bandwidth(
+    nvme = _resolve_nvme_bandwidth(
         nvme_bw_gbps=nvme_bw_gbps,
         measure_nvme=measure_nvme,
         nvme_path=nvme_path,
@@ -228,7 +236,7 @@ def run_sstream(
         active_gb=streaming_model.streamed_gb_per_token,
         hot_gb=0.0,
         routed_gb=streaming_model.streamed_gb_per_token,
-        bw_gbps=nvme_bw.value,
+        bw_gbps=nvme.bandwidth.value,
     )
     ceiling_source = (
         "projected: derived from NVMe bw and proportional streamed GB/token via "
@@ -245,10 +253,11 @@ def run_sstream(
         model_read=model_read,
         ram_budget_gb=ram_budget,
         streaming_model=streaming_model,
-        nvme_bw=nvme_bw,
+        nvme_bw=nvme.bandwidth,
+        nvme_measurement=nvme.measurement,
         stream_ceiling_tps=stream_ceiling,
         physics_stdout=physics.stdout,
-        inverse_table=build_inverse_table(nvme_bw),
+        inverse_table=build_inverse_table(nvme.bandwidth),
     )
 
 
@@ -312,6 +321,20 @@ def resolve_nvme_bandwidth(
     nvme_path: str | None,
     nvme_file: str | None = None,
 ) -> TaggedNumber:
+    return _resolve_nvme_bandwidth(
+        nvme_bw_gbps=nvme_bw_gbps,
+        measure_nvme=measure_nvme,
+        nvme_path=nvme_path,
+        nvme_file=nvme_file,
+    ).bandwidth
+
+
+def _resolve_nvme_bandwidth(
+    nvme_bw_gbps: float | None,
+    measure_nvme: bool,
+    nvme_path: str | None,
+    nvme_file: str | None = None,
+) -> ResolvedNvmeBandwidth:
     if measure_nvme:
         if nvme_path is None and nvme_file is None:
             raise SStreamError("--measure-nvme requires --nvme-file or --nvme-path")
@@ -324,23 +347,32 @@ def resolve_nvme_bandwidth(
                 None if nvme_path is None else Path(nvme_path).expanduser(),
                 nvme_file=Path(nvme_file).expanduser(),
             )
-        return TaggedNumber(measurement.gbps, "GB/s", measurement.trust, measurement.source)
+        return ResolvedNvmeBandwidth(
+            TaggedNumber(measurement.gbps, "GB/s", measurement.trust, measurement.source),
+            measurement,
+        )
 
     if nvme_bw_gbps is not None:
         if nvme_bw_gbps <= 0:
             raise SStreamError("--nvme-bw must be greater than 0")
-        return TaggedNumber(
-            nvme_bw_gbps,
-            "GB/s",
-            "projected",
-            "projected: user-supplied nvme bw",
+        return ResolvedNvmeBandwidth(
+            TaggedNumber(
+                nvme_bw_gbps,
+                "GB/s",
+                "projected",
+                "projected: user-supplied nvme bw",
+            ),
+            None,
         )
 
-    return TaggedNumber(
-        DEFAULT_NVME_BW_GBPS,
-        "GB/s",
-        "projected",
-        f"projected: {DEFAULT_NVME_BW_SOURCE}",
+    return ResolvedNvmeBandwidth(
+        TaggedNumber(
+            DEFAULT_NVME_BW_GBPS,
+            "GB/s",
+            "projected",
+            f"projected: {DEFAULT_NVME_BW_SOURCE}",
+        ),
+        None,
     )
 
 

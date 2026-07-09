@@ -42,6 +42,12 @@ def test_run_econ_uses_latest_matching_bench_and_tags_costs(tmp_path: Path) -> N
     assert cloud["usd_per_1m_output_tokens"]["trust"] != "banked"
     assert "VERIFY, not measured" in cloud["usd_per_1m_output_tokens"]["source"]
     assert cloud["local_is_x_cheaper"]["value"] == pytest.approx(10.0)
+    assert cloud["local_is_x_cheaper"]["trust"] == "projected"
+    assert (
+        cloud["local_is_x_cheaper"]["source"]
+        == "energy-only local cost (no hardware amortization/idle power) vs "
+        "UNVERIFIED cloud list price"
+    )
 
 
 def test_cloud_rate_card_entries_are_reference_not_banked(tmp_path: Path) -> None:

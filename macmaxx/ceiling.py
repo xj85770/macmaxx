@@ -16,6 +16,12 @@ MEMBW_READ_SOURCE = Path("/Users/kingme/.claude/skills/kingship/scripts/membw_re
 GGUF_META_PATH = Path("/Users/kingme/.claude/skills/kingship/scripts/gguf-meta.py")
 DEFAULT_BW_GBPS = 287.0
 DEFAULT_BW_SOURCE = "banked: membw_read M5"
+CPU_BW_PROXY_SOURCE = (
+    "projected: CPU-read proxy (membw_read); GPU/Metal read bw unmeasured "
+    "\u2014 gate: measure Metal bandwidth"
+)
+CPU_BW_PROXY_CEILING_SOURCE = "projected (CPU-bw proxy)"
+GPU_BACKENDS = {"mlx"}
 BYTES_PER_GB = 1_000_000_000
 
 _CEILING_RE = re.compile(r"=\s*([0-9]+(?:\.[0-9]+)?)\s+t/s\s+max")
@@ -171,12 +177,13 @@ def run_ceiling(
     backend: str = "mlx",
     bw_gbps: float | None = None,
     measure_bw: bool = False,
+    bw_path: str = "cpu",
 ) -> CeilingResult:
     if backend != "mlx":
         raise CeilingError(f"unsupported backend for ceiling: {backend}")
 
     model_read = analyze_model(model, backend)
-    bandwidth = resolve_bandwidth(bw_gbps, measure_bw)
+    bandwidth = resolve_bandwidth(bw_gbps, measure_bw, backend=backend, bw_path=bw_path)
     physics = run_physics_floor(
         active_gb=model_read.active_gb.value,
         hot_gb=model_read.hot_gb.value,
@@ -188,11 +195,14 @@ def run_ceiling(
         if bandwidth.trust == "banked" and model_read.active_gb.trust == "banked"
         else "projected"
     )
-    ceiling_source = (
-        "derived from banked inputs via physics-floor.py"
-        if ceiling_trust == "banked"
-        else "derived from banked/projected inputs via physics-floor.py"
-    )
+    if bandwidth.source == CPU_BW_PROXY_SOURCE:
+        ceiling_source = CPU_BW_PROXY_CEILING_SOURCE
+    else:
+        ceiling_source = (
+            "derived from banked inputs via physics-floor.py"
+            if ceiling_trust == "banked"
+            else "derived from banked/projected inputs via physics-floor.py"
+        )
     ceiling = TaggedNumber(physics.ceiling_tps, "tok/s", ceiling_trust, ceiling_source)
     comparison = find_recent_bench_comparison(model, backend, physics.ceiling_tps)
     return CeilingResult(
@@ -316,15 +326,38 @@ def is_routed_expert_tensor(name: str) -> bool:
     return _ROUTED_EXPERT_RE.search(lowered) is not None or ".experts." in lowered
 
 
-def resolve_bandwidth(bw_gbps: float | None, measure_bw: bool) -> TaggedNumber:
+def resolve_bandwidth(
+    bw_gbps: float | None,
+    measure_bw: bool,
+    backend: str = "mlx",
+    bw_path: str = "cpu",
+) -> TaggedNumber:
+    if bw_path not in {"cpu", "gpu"}:
+        raise CeilingError("--bw-path must be cpu or gpu")
+    if bw_path == "gpu" and bw_gbps is None:
+        raise CeilingError("--bw-path gpu requires an explicitly supplied --bw GPU figure")
+
     if measure_bw:
         measured = measure_read_bandwidth()
-        return TaggedNumber(measured, "GB/s", "banked", "banked: membw_read fresh")
-    if bw_gbps is not None:
+        bandwidth = TaggedNumber(measured, "GB/s", "banked", "banked: membw_read fresh")
+        bandwidth_path = "cpu"
+    elif bw_gbps is not None:
         if bw_gbps <= 0:
             raise CeilingError("--bw must be greater than 0")
-        return TaggedNumber(bw_gbps, "GB/s", "projected", "projected: user-supplied")
-    return TaggedNumber(DEFAULT_BW_GBPS, "GB/s", "banked", DEFAULT_BW_SOURCE)
+        source = (
+            "banked: user-supplied GPU read bandwidth (--bw-path gpu)"
+            if bw_path == "gpu"
+            else "banked: user-supplied CPU read bandwidth (--bw-path cpu)"
+        )
+        bandwidth = TaggedNumber(bw_gbps, "GB/s", "banked", source)
+        bandwidth_path = bw_path
+    else:
+        bandwidth = TaggedNumber(DEFAULT_BW_GBPS, "GB/s", "banked", DEFAULT_BW_SOURCE)
+        bandwidth_path = "cpu"
+
+    if backend in GPU_BACKENDS and bandwidth_path != "gpu":
+        return TaggedNumber(bandwidth.value, bandwidth.unit, "projected", CPU_BW_PROXY_SOURCE)
+    return bandwidth
 
 
 def measure_read_bandwidth(cache_dir: Path | None = None) -> float:

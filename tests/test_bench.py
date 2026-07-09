@@ -63,6 +63,14 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
         result.payload["metrics"]["peak_wired_mem_gb"]["method"]
         == "mlx get_peak_memory via --verbose (per-process)"
     )
+    assert result.payload["config"]["active_power_w"]["value"] == 45.0
+    assert result.payload["config"]["active_power_w"]["trust"] == "projected"
+    assert result.payload["metrics"]["energy_j_per_token"]["p50"]["value"] == 2.25
+    assert result.payload["metrics"]["energy_j_per_token"]["p50"]["trust"] == "projected"
+    assert (
+        result.payload["metrics"]["energy_j_per_token"]["method"]
+        == "projected: active_power_w assumption / gate: sudo powermetrics"
+    )
     assert result.payload["config"]["n_predict"]["value"] == 8
     assert len(result.payload["samples"]) == 3
     assert result.payload["samples"][0]["decode_tps"]["value"] == 10.0

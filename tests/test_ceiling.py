@@ -4,7 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from macmaxx.ceiling import BYTES_PER_GB, analyze_model, parse_physics_ceiling_tps
+from macmaxx import ceiling
+from macmaxx.ceiling import (
+    BYTES_PER_GB,
+    CPU_BW_PROXY_CEILING_SOURCE,
+    CPU_BW_PROXY_SOURCE,
+    PhysicsResult,
+    analyze_model,
+    parse_physics_ceiling_tps,
+    run_ceiling,
+)
 
 
 def test_analyze_model_treats_missing_moe_metadata_as_dense(tmp_path: Path) -> None:
@@ -63,6 +72,27 @@ Speculative-decoding ceiling (lossless IF verify is exact):
 """
 
     assert parse_physics_ceiling_tps(stdout) == 23.1
+
+
+def test_run_ceiling_marks_mlx_cpu_bw_as_projected_proxy(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    model_dir = tmp_path / "dense-model"
+    model_dir.mkdir()
+    _write_safetensors(model_dir / "model.safetensors", {"model.embed_tokens.weight": 100})
+
+    monkeypatch.setattr(
+        ceiling,
+        "run_physics_floor",
+        lambda **kwargs: PhysicsResult(42.0, "Physics CEILING = 42.0 t/s max"),
+    )
+    monkeypatch.setattr(ceiling, "find_recent_bench_comparison", lambda *args, **kwargs: None)
+
+    result = run_ceiling(str(model_dir), backend="mlx")
+
+    assert result.bandwidth_gbps.value == 287.0
+    assert result.bandwidth_gbps.trust == "projected"
+    assert result.bandwidth_gbps.source == CPU_BW_PROXY_SOURCE
+    assert result.ceiling_tps.trust == "projected"
+    assert result.ceiling_tps.source == CPU_BW_PROXY_CEILING_SOURCE
 
 
 def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:

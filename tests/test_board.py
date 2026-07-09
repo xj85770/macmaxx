@@ -17,6 +17,7 @@ def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
             "ttft_ms": {"p50": {"value": 12.0}},
             "prefill_tps": {"p50": {"value": 100.0}},
             "peak_wired_mem_gb": {"p50": {"value": 3.0}},
+            "energy_j_per_token": {"p50": {"value": 1.0714, "trust": "projected"}},
         },
     }
     foreign = {"model": "model-b", "backend": "other", "tokens_per_second": 21.0}
@@ -42,6 +43,7 @@ def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
     assert result.skipped_foreign == 5
     assert len(result.rows) == 2
     assert "42.0000 [banked]" in result.markdown
+    assert "1.0714 [projected]" in result.markdown
     assert "2 [foreign-unverified]" in result.markdown
     assert "21.0000 [foreign-unverified]" in result.markdown
     assert "Legend: banked = measured macmaxx result; foreign-unverified" in result.markdown

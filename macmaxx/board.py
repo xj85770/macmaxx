@@ -31,6 +31,8 @@ class LeaderboardRow:
     ttft_ms: float | None
     prefill_tps: float | None
     peak_wired_mem_gb: float | None
+    energy_j_per_token: float | None
+    energy_trust: str
     trust: str
     source: str
 
@@ -106,7 +108,7 @@ def render_markdown(rows: list[LeaderboardRow], skipped_foreign: int) -> str:
             f"{_fmt_optional(row.ttft_ms, trust)} | "
             f"{_fmt_optional(row.prefill_tps, trust)} | "
             f"{_fmt_optional(row.peak_wired_mem_gb, trust)} | "
-            "- | "
+            f"{_fmt_optional(row.energy_j_per_token, row.energy_trust)} | "
             "- | "
             f"{trust} | "
             f"{_escape(row.source)} |"
@@ -156,6 +158,7 @@ def _row_from_macmaxx(data: dict[str, Any], path: Path) -> LeaderboardRow | None
     quant = str(data.get("quant") or infer_quant(model))
     box = str(data.get("box", "unknown"))
     trust = _normalize_trust(str(data.get("trust", "banked")))
+    energy = _metric_p50_with_trust(metrics.get("energy_j_per_token"))
     return LeaderboardRow(
         model=model,
         backend=backend,
@@ -165,6 +168,8 @@ def _row_from_macmaxx(data: dict[str, Any], path: Path) -> LeaderboardRow | None
         ttft_ms=_metric_p50(metrics.get("ttft_ms")),
         prefill_tps=_metric_p50(metrics.get("prefill_tps")),
         peak_wired_mem_gb=_metric_p50(metrics.get("peak_wired_mem_gb")),
+        energy_j_per_token=energy[0],
+        energy_trust=energy[1] or "projected",
         trust=trust,
         source=str(path),
     )
@@ -193,6 +198,8 @@ def _row_from_foreign(data: dict[str, Any], path: Path) -> LeaderboardRow | None
         ttft_ms=_first_number(data, ("ttft_ms", "time_to_first_token_ms")),
         prefill_tps=_first_number(data, ("prefill_tps", "prompt_tps")),
         peak_wired_mem_gb=_first_number(data, ("peak_wired_mem_gb", "peak_mem_gb")),
+        energy_j_per_token=None,
+        energy_trust="projected",
         trust=trust,
         source=str(path),
     )
@@ -215,6 +222,16 @@ def _metric_p50(value: Any) -> float | None:
             return _coerce_float(p50.get("value"))
         return _coerce_float(p50)
     return _coerce_float(value)
+
+
+def _metric_p50_with_trust(value: Any) -> tuple[float | None, str | None]:
+    if isinstance(value, dict):
+        p50 = value.get("p50")
+        if isinstance(p50, dict):
+            trust = p50.get("trust")
+            return _coerce_float(p50.get("value")), trust if isinstance(trust, str) else None
+        return _coerce_float(p50), None
+    return _coerce_float(value), None
 
 
 def _first_number(data: dict[str, Any], keys: tuple[str, ...]) -> float | None:

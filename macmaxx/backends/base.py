@@ -9,7 +9,7 @@ class BenchSample:
     decode_tps: float
     prefill_tps: float
     ttft_ms: float
-    peak_wired_mem_gb: float
+    peak_wired_mem_gb: float | None
     n_predict: int
     ok: bool
     err: str

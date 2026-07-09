@@ -6,7 +6,13 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import cast
 
-from macmaxx.bench import DEFAULT_PROMPT, backend_for_name, print_bench_human, run_bench
+from macmaxx.bench import (
+    DEFAULT_ACTIVE_POWER_W,
+    DEFAULT_PROMPT,
+    backend_for_name,
+    print_bench_human,
+    run_bench,
+)
 from macmaxx.board import build_leaderboard
 from macmaxx.ceiling import print_ceiling_human, run_ceiling
 from macmaxx.hardware import detect_hardware
@@ -40,10 +46,21 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="local path or already-cached Hugging Face model id",
     )
-    bench.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    bench.add_argument(
+        "--backend",
+        default="mlx",
+        choices=["mlx", "ollama"],
+        help="backend adapter",
+    )
     bench.add_argument("-n", "--iterations", type=int, default=3, help="timed iterations")
     bench.add_argument("--n-predict", type=int, default=64, help="tokens to generate per iteration")
     bench.add_argument("--prompt", default=DEFAULT_PROMPT, help="benchmark prompt")
+    bench.add_argument(
+        "--power-w",
+        type=float,
+        default=DEFAULT_ACTIVE_POWER_W,
+        help="assumed active power in watts for projected energy/token",
+    )
     bench.set_defaults(handler=_handle_bench)
 
     board = subparsers.add_parser("board", parents=[json_parent], help="build leaderboard")
@@ -59,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
     bw_group = ceiling.add_mutually_exclusive_group()
     bw_group.add_argument("--bw", type=float, help="read bandwidth in GB/s")
     bw_group.add_argument("--measure-bw", action="store_true", help="run membw_read first")
+    ceiling.add_argument(
+        "--bw-path",
+        choices=["cpu", "gpu"],
+        default="cpu",
+        help="path represented by --bw; gpu only with an explicitly supplied GPU bandwidth",
+    )
     ceiling.set_defaults(handler=_handle_ceiling)
 
     for name, iteration in (
@@ -96,11 +119,12 @@ def _handle_hardware(args: argparse.Namespace) -> int:
 def _handle_bench(args: argparse.Namespace) -> int:
     try:
         result = run_bench(
-            backend=backend_for_name(args.backend),
+            backend=backend_for_name(args.backend, model=args.model),
             model=args.model,
             iterations=args.iterations,
             n_predict=args.n_predict,
             prompt=args.prompt,
+            active_power_w=args.power_w,
         )
     except Exception as exc:
         print(f"bench failed: {exc}", file=sys.stderr)
@@ -143,6 +167,7 @@ def _handle_ceiling(args: argparse.Namespace) -> int:
             backend=args.backend,
             bw_gbps=args.bw,
             measure_bw=args.measure_bw,
+            bw_path=args.bw_path,
         )
     except Exception as exc:
         print(f"ceiling failed: {exc}", file=sys.stderr)

@@ -10,8 +10,11 @@ from macmaxx.ceiling import (
     CPU_BW_PROXY_CEILING_SOURCE,
     CPU_BW_PROXY_SOURCE,
     PhysicsResult,
+    TensorSpan,
+    _gguf_tensor_spans,
     analyze_model,
     parse_physics_ceiling_tps,
+    resolve_bandwidth,
     run_ceiling,
 )
 
@@ -95,6 +98,43 @@ def test_run_ceiling_marks_mlx_cpu_bw_as_projected_proxy(tmp_path: Path, monkeyp
     assert result.ceiling_tps.source == CPU_BW_PROXY_CEILING_SOURCE
 
 
+def test_resolve_bandwidth_trust_tags(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(ceiling, "measure_read_bandwidth", lambda: 333.0)
+
+    default = resolve_bandwidth(None, False, backend="cpu")
+    user_supplied = resolve_bandwidth(512.0, False, backend="cpu")
+    measured = resolve_bandwidth(None, True, backend="cpu")
+
+    assert default.value == 287.0
+    assert default.trust == "projected"
+    assert "gate: run --measure-bw on the matching compute path" in default.source
+    assert user_supplied.trust == "user-supplied"
+    assert "user-supplied" in user_supplied.source
+    assert measured.value == 333.0
+    assert measured.trust == "banked"
+
+
+def test_gguf_tensor_spans_reads_synthetic_header(tmp_path: Path) -> None:
+    path = tmp_path / "tiny.gguf"
+    tensor_name = "model.layers.0.mlp.experts.0.gate_proj.weight"
+    tensor_bytes = 13
+    header = b"".join(
+        [
+            b"GGUF",
+            struct.pack("<IQQ", 3, 1, 0),
+            _gguf_string(tensor_name),
+            struct.pack("<I", 1),
+            struct.pack("<Q", tensor_bytes),
+            struct.pack("<I", 0),
+            struct.pack("<Q", 0),
+        ]
+    )
+    data_start = ((len(header) + 31) // 32) * 32
+    path.write_bytes(header + (b"\0" * (data_start - len(header))) + (b"x" * tensor_bytes))
+
+    assert _gguf_tensor_spans(path) == [TensorSpan(name=tensor_name, byte_size=tensor_bytes)]
+
+
 def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:
     header: dict[str, object] = {}
     offset = 0
@@ -107,3 +147,8 @@ def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:
         offset += byte_size
     header_bytes = json.dumps(header).encode("utf-8")
     path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + (b"\0" * offset))
+
+
+def _gguf_string(value: str) -> bytes:
+    encoded = value.encode("utf-8")
+    return struct.pack("<Q", len(encoded)) + encoded

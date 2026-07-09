@@ -10,10 +10,16 @@ from macmaxx.backends.base import BackendRunError, BackendUnavailable, BenchSamp
 
 OLLAMA_BASE_URL = "http://localhost:11434"
 OLLAMA_TIMEOUT_S = 3.0
+OLLAMA_GENERATE_TIMEOUT_FLOOR_S = 300.0
+OLLAMA_GENERATE_TIMEOUT_PER_TOKEN_S = 2.0
 OLLAMA_UNREACHABLE_HINT = "ollama server not reachable \u2014 run `ollama serve`"
 
 
 class OllamaConnectionError(RuntimeError):
+    pass
+
+
+class OllamaTimeoutError(RuntimeError):
     pass
 
 
@@ -28,7 +34,13 @@ class OllamaBackend:
     def available(self) -> bool:
         try:
             model_names = fetch_ollama_model_names(self.base_url, self.timeout_s)
-        except (BackendRunError, OllamaConnectionError, OSError, urllib.error.URLError):
+        except (
+            BackendRunError,
+            OllamaConnectionError,
+            OllamaTimeoutError,
+            OSError,
+            urllib.error.URLError,
+        ):
             return False
         if self.model is None:
             return True
@@ -40,7 +52,7 @@ class OllamaBackend:
 
         try:
             model_names = fetch_ollama_model_names(self.base_url, self.timeout_s)
-        except (OllamaConnectionError, OSError, urllib.error.URLError) as exc:
+        except (OllamaConnectionError, OllamaTimeoutError, OSError, urllib.error.URLError) as exc:
             raise BackendUnavailable(self.name, OLLAMA_UNREACHABLE_HINT) from exc
 
         if model not in model_names:
@@ -49,10 +61,11 @@ class OllamaBackend:
                 f"ollama model not available: {model}; run `ollama pull {model}`",
             )
 
+        generate_timeout_s = ollama_generate_timeout_s(n_predict)
         try:
             data = _request_json(
                 f"{self.base_url}/api/generate",
-                timeout_s=self.timeout_s,
+                timeout_s=generate_timeout_s,
                 payload={
                     "model": model,
                     "prompt": prompt,
@@ -60,6 +73,10 @@ class OllamaBackend:
                     "options": {"num_predict": n_predict},
                 },
             )
+        except OllamaTimeoutError as exc:
+            raise BackendRunError(
+                f"ollama generate timed out after {_format_seconds(generate_timeout_s)}s"
+            ) from exc
         except OllamaConnectionError as exc:
             raise BackendUnavailable(self.name, OLLAMA_UNREACHABLE_HINT) from exc
 
@@ -84,6 +101,13 @@ def fetch_ollama_model_names(
             if isinstance(value, str) and value:
                 names.add(value)
     return names
+
+
+def ollama_generate_timeout_s(n_predict: int) -> float:
+    return max(
+        OLLAMA_GENERATE_TIMEOUT_FLOOR_S,
+        float(n_predict) * OLLAMA_GENERATE_TIMEOUT_PER_TOKEN_S,
+    )
 
 
 def parse_ollama_generate_response(data: dict[str, Any], n_predict: int) -> BenchSample:
@@ -120,7 +144,13 @@ def _request_json(
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
             raw = response.read()
-    except (TimeoutError, OSError, urllib.error.URLError) as exc:
+    except urllib.error.URLError as exc:
+        if _is_timeout_exception(exc):
+            raise OllamaTimeoutError(str(exc)) from exc
+        raise OllamaConnectionError(str(exc)) from exc
+    except OSError as exc:
+        if _is_timeout_exception(exc):
+            raise OllamaTimeoutError(str(exc)) from exc
         raise OllamaConnectionError(str(exc)) from exc
 
     try:
@@ -154,3 +184,20 @@ def _required_number(data: dict[str, Any], key: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise BackendRunError(f"Ollama /api/generate field is not numeric: {key}")
     return float(value)
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, BaseException):
+            return _is_timeout_exception(reason)
+        return "timed out" in str(reason).lower()
+    return "timed out" in str(exc).lower()
+
+
+def _format_seconds(value: float) -> str:
+    if value.is_integer():
+        return str(int(value))
+    return f"{value:.1f}"

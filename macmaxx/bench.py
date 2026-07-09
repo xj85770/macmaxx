@@ -21,6 +21,12 @@ _OLLAMA_TTFT_DERIVED_SOURCE = (
 _PEAK_MEMORY_SOURCE = "mlx get_peak_memory via --verbose (per-process)"
 _OLLAMA_PEAK_MEMORY_SOURCE = "ollama does not report peak wired memory"
 _ENERGY_SOURCE = "projected: active_power_w assumption / gate: sudo powermetrics"
+_MLX_PREFILL_SOURCE = "timed bench samples; cold-prefill [banked]"
+_SERVER_PREFILL_SOURCE = "timed bench samples; warm-prefill [cache-suspect]"
+_SERVER_PROMPT_VARIATION_SOURCE = (
+    "server backend prompts include a deterministic per-iteration seed to avoid "
+    "identical prefill cache reuse"
+)
 DEFAULT_PROMPT = "Write one concise sentence about local LLM benchmarking."
 DEFAULT_ACTIVE_POWER_W = 45.0
 METRIC_NAMES = (
@@ -123,13 +129,21 @@ def run_bench(
 
     resolved_run_dir = default_run_dir() if run_dir is None else run_dir
     ensure_backend_available(backend)
-    warmup = backend.run_decode(model, prompt, n_predict)
+    warmup = backend.run_decode(
+        model,
+        _prompt_for_iteration(backend.name, prompt, iteration=-1),
+        n_predict,
+    )
     if not warmup.ok:
         raise RuntimeError(warmup.err)
 
     samples: list[BenchSample] = []
-    for _ in range(iterations):
-        sample = backend.run_decode(model, prompt, n_predict)
+    for iteration in range(iterations):
+        sample = backend.run_decode(
+            model,
+            _prompt_for_iteration(backend.name, prompt, iteration=iteration),
+            n_predict,
+        )
         if not sample.ok:
             raise RuntimeError(sample.err)
         samples.append(sample)
@@ -188,10 +202,16 @@ def build_result_payload(
             "n_predict": _tagged_number(n_predict, "tokens", "banked", "input"),
             "active_power_w": _tagged_number(active_power_w, "W", "projected", _ENERGY_SOURCE),
             "prompt": prompt,
+            "prompt_variation": _prompt_variation_payload(backend_name),
         },
         "metrics": {
             "decode_tps": _stats_to_payload(decode_stats, "tok/s"),
-            "prefill_tps": _stats_to_payload(prefill_stats, "tok/s"),
+            "prefill_tps": _stats_to_payload(
+                prefill_stats,
+                "tok/s",
+                source=_prefill_source_for_backend(backend_name),
+                method=_prefill_source_for_backend(backend_name),
+            ),
             "ttft_ms": _stats_to_payload(
                 ttft_stats,
                 "ms",
@@ -311,7 +331,12 @@ def _sample_to_payload(sample: BenchSample, backend_name: str) -> dict[str, Any]
     peak_memory_trust = "unavailable" if sample.peak_wired_mem_gb is None else "banked"
     return {
         "decode_tps": _tagged_number(sample.decode_tps, "tok/s", "banked", "timed bench sample"),
-        "prefill_tps": _tagged_number(sample.prefill_tps, "tok/s", "banked", "timed bench sample"),
+        "prefill_tps": _tagged_number(
+            sample.prefill_tps,
+            "tok/s",
+            "banked",
+            _prefill_source_for_backend(backend_name),
+        ),
         "ttft_ms": _tagged_number(
             sample.ttft_ms,
             "ms",
@@ -345,6 +370,34 @@ def _peak_memory_source_for_backend(backend_name: str) -> str:
     if backend_name == "ollama":
         return _OLLAMA_PEAK_MEMORY_SOURCE
     return _PEAK_MEMORY_SOURCE
+
+
+def _prefill_source_for_backend(backend_name: str) -> str:
+    if backend_name == "mlx":
+        return _MLX_PREFILL_SOURCE
+    return _SERVER_PREFILL_SOURCE
+
+
+def _prompt_for_iteration(backend_name: str, prompt: str, iteration: int) -> str:
+    if backend_name == "mlx":
+        return prompt
+    return f"{prompt}\n\nmacmaxx_iteration_seed: {iteration}"
+
+
+def _prompt_variation_payload(backend_name: str) -> dict[str, Any]:
+    if backend_name == "mlx":
+        return {
+            "value": "none",
+            "unit": "prompt",
+            "trust": "banked",
+            "source": "mlx subprocess invocations are cold per call",
+        }
+    return {
+        "value": "per-iteration deterministic seed suffix",
+        "unit": "prompt",
+        "trust": "banked",
+        "source": _SERVER_PROMPT_VARIATION_SOURCE,
+    }
 
 
 def _tagged_number(value: float | int | None, unit: str, trust: str, source: str) -> dict[str, Any]:

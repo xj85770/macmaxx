@@ -20,7 +20,12 @@ def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
             "energy_j_per_token": {"p50": {"value": 1.0714, "trust": "projected"}},
         },
     }
-    foreign = {"model": "model-b", "backend": "other", "tokens_per_second": 21.0}
+    foreign = {
+        "model": "model-b",
+        "backend": "other",
+        "tokens_per_second": 21.0,
+        "trust": "banked",
+    }
     skipped = {"hello": "world"}
     tokenizer = {"model": {"type": "BPE", "vocab": {"tps": 3}}, "value": 3}
     dict_model = {
@@ -42,10 +47,13 @@ def test_board_aggregates_and_skips_foreign_json(tmp_path: Path) -> None:
 
     assert result.skipped_foreign == 5
     assert len(result.rows) == 2
+    foreign_row = next(row for row in result.rows if row.model == "model-b")
+    assert foreign_row.trust == "foreign-unverified"
     assert "42.0000 [banked]" in result.markdown
     assert "1.0714 [projected]" in result.markdown
     assert "2 [foreign-unverified]" in result.markdown
     assert "21.0000 [foreign-unverified]" in result.markdown
+    assert "21.0000 [banked]" not in result.markdown
     assert "Legend: banked = measured macmaxx result; foreign-unverified" in result.markdown
     assert "BPE" not in result.markdown
     assert "nested-tokenizer" not in result.markdown

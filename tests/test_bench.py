@@ -6,18 +6,20 @@ from macmaxx.hardware import HardwareProfile, TaggedValue
 
 
 class MockBackend:
-    name = "mock"
     install_hint = "mock backend is test-only"
 
-    def __init__(self, samples: list[BenchSample]) -> None:
+    def __init__(self, samples: list[BenchSample], name: str = "mock") -> None:
+        self.name = name
         self.samples = samples
         self.index = 0
+        self.prompts: list[str] = []
 
     def available(self) -> bool:
         return True
 
     def run_decode(self, model: str, prompt: str, n_predict: int) -> BenchSample:
-        del model, prompt, n_predict
+        del model, n_predict
+        self.prompts.append(prompt)
         sample = self.samples[self.index]
         self.index += 1
         return sample
@@ -74,6 +76,42 @@ def test_run_bench_writes_tagged_payload(tmp_path: Path) -> None:
     assert result.payload["config"]["n_predict"]["value"] == 8
     assert len(result.payload["samples"]) == 3
     assert result.payload["samples"][0]["decode_tps"]["value"] == 10.0
+
+
+def test_run_bench_varies_server_prompts_and_marks_prefill_cache_suspect(
+    tmp_path: Path,
+) -> None:
+    backend = MockBackend(
+        [
+            _sample(1.0),
+            _sample(10.0),
+            _sample(20.0),
+        ],
+        name="ollama",
+    )
+
+    result = run_bench(
+        backend=backend,
+        model="mock-4bit",
+        iterations=2,
+        n_predict=8,
+        run_dir=tmp_path,
+        hardware=_hardware(),
+    )
+
+    assert len(backend.prompts) == 3
+    assert len(set(backend.prompts)) == 3
+    assert backend.prompts[0].endswith("macmaxx_iteration_seed: -1")
+    assert backend.prompts[1].endswith("macmaxx_iteration_seed: 0")
+    assert backend.prompts[2].endswith("macmaxx_iteration_seed: 1")
+    assert (
+        result.payload["metrics"]["prefill_tps"]["method"]
+        == "timed bench samples; warm-prefill [cache-suspect]"
+    )
+    assert (
+        result.payload["samples"][0]["prefill_tps"]["source"]
+        == "timed bench samples; warm-prefill [cache-suspect]"
+    )
 
 
 def _sample(decode_tps: float) -> BenchSample:

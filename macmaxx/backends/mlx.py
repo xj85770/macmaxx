@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import re
 import shutil
@@ -101,6 +102,28 @@ class MlxBackend:
             ok=True,
             err="",
         )
+
+    def count_prompt_tokens(self, model: str, prompt: str) -> int:
+        try:
+            tokenizer_utils = importlib.import_module("mlx_lm.tokenizer_utils")
+        except ImportError as exc:
+            raise BackendRunError("mlx tokenizer unavailable; install mlx-lm") from exc
+
+        load_tokenizer = getattr(tokenizer_utils, "load_tokenizer", None)
+        if not callable(load_tokenizer):
+            raise BackendRunError("mlx_lm.tokenizer_utils.load_tokenizer is unavailable")
+        tokenizer = load_tokenizer(model)
+        encode = getattr(tokenizer, "encode", None)
+        if not callable(encode):
+            raise BackendRunError("mlx tokenizer does not expose encode()")
+        encoded = encode(prompt)
+        try:
+            token_count = len(encoded)
+        except TypeError as exc:
+            raise BackendRunError("mlx tokenizer returned an unsized token sequence") from exc
+        if token_count <= 0:
+            raise BackendRunError("mlx tokenizer returned no prompt tokens")
+        return token_count
 
 
 def parse_mlx_verbose_metrics(output: str) -> MlxVerboseMetrics:

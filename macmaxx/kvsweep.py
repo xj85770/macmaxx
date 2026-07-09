@@ -1,20 +1,29 @@
 from __future__ import annotations
 
+import importlib
 import json
 import random
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from macmaxx.backends.base import Backend, BackendUnavailable, BenchSample, ensure_backend_available
+from macmaxx.backends.base import (
+    Backend,
+    BackendUnavailable,
+    BenchSample,
+    ensure_backend_available,
+)
 from macmaxx.bench import MetricStats, default_run_dir, summarize_samples
+from macmaxx.ceiling import locate_model
 
 DEFAULT_LEVELS: tuple[int, ...] = (512, 2000, 6000)
 DEFAULT_ITERATIONS = 2
 DEFAULT_N_PREDICT = 2
 COLD_PREFILL_TAG = "cold-prefill [banked]"
+SERVER_PREFILL_TAG = "warm-prefill [cache-suspect]"
 PROJECTED_WARM_NOTE = (
     "warm/cached-context speed unmeasured — gate: llama-server /slots n_prompt_tokens_cache"
 )
@@ -22,7 +31,15 @@ MEASURED_TPS_NOTE = (
     "MLX subprocess calls are cold-prefill invocations; measured tps values are banked; "
     "cache-warm speed is NOT measured."
 )
-WORD_COUNT_SOURCE = "approx tokens by split() word-count proxy over varied-word bank"
+SERVER_MEASURED_TPS_NOTE = (
+    "Server backend prompts vary per timed iteration; prefill remains cache-suspect because "
+    "persistent KV/cache state is not independently observed."
+)
+TOKENIZER_CONTEXT_SOURCE = "actual prompt token count via backend tokenizer"
+WORD_COUNT_SOURCE = (
+    "split() word-count proxy over varied-word bank; gate: exact token count via tokenizer"
+)
+WORD_COUNT_PROXY_UNIT = "tokens (word-count proxy)"
 _PROMPT_PREFIX = "Context:"
 _PROMPT_SUFFIX = "Task: answer with one concise sentence about this context."
 
@@ -314,6 +331,15 @@ class KVSweepResult:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class ContextMeasurement:
+    token_value: int
+    token_unit: str
+    token_trust: Literal["banked", "projected"]
+    token_source: str
+    prompt_word_count: int
+
+
 def parse_levels(value: str) -> tuple[int, ...]:
     levels: list[int] = []
     for part in value.split(","):
@@ -383,6 +409,7 @@ def run_kv_sweep(
         points.append(_run_level(backend, model, level, iterations, n_predict))
 
     _attach_degradation(points)
+    has_tokenizer = _all_context_counts_are_banked(points)
 
     payload = {
         "schema": "macmaxx.kvsweep.v1",
@@ -391,7 +418,12 @@ def run_kv_sweep(
         "model": model,
         "config": {
             "levels": [
-                _tagged_number(level, "tokens", "banked", WORD_COUNT_SOURCE)
+                _tagged_number(
+                    level,
+                    "tokens" if has_tokenizer else WORD_COUNT_PROXY_UNIT,
+                    "banked" if has_tokenizer else "projected",
+                    TOKENIZER_CONTEXT_SOURCE if has_tokenizer else WORD_COUNT_SOURCE,
+                )
                 for level in levels
             ],
             "timed_iterations": _tagged_number(iterations, "count", "banked", "input"),
@@ -402,10 +434,10 @@ def run_kv_sweep(
                 "fixed kv-sweep decode size",
             ),
             "context_token_method": {
-                "value": "approximate",
-                "unit": "tokens",
-                "trust": "banked",
-                "source": WORD_COUNT_SOURCE,
+                "value": "tokenizer" if has_tokenizer else "word-count proxy",
+                "unit": "tokens" if has_tokenizer else WORD_COUNT_PROXY_UNIT,
+                "trust": "banked" if has_tokenizer else "projected",
+                "source": TOKENIZER_CONTEXT_SOURCE if has_tokenizer else WORD_COUNT_SOURCE,
             },
             "filler": {
                 "value": "shuffled/cycled varied common English word bank",
@@ -415,14 +447,14 @@ def run_kv_sweep(
             },
         },
         "honesty": {
-            "cold_prefill_tag": COLD_PREFILL_TAG if backend.name == "mlx" else "banked-prefill",
+            "cold_prefill_tag": _prefill_tag(backend.name),
             "projected_warm_note": PROJECTED_WARM_NOTE,
             "warm_cache": {
                 "value": PROJECTED_WARM_NOTE,
                 "trust": "projected",
                 "source": "requires llama-server /slots n_prompt_tokens_cache",
             },
-            "measured_tps_note": MEASURED_TPS_NOTE,
+            "measured_tps_note": _measured_tps_note(backend.name),
         },
         "points": points,
     }
@@ -437,11 +469,17 @@ def run_kv_sweep(
 
 def print_kv_sweep_human(result: KVSweepResult) -> str:
     payload = result.payload
+    context_method = payload["config"]["context_token_method"]
+    context_line = (
+        "ctx_tokens_approx is counted with the backend tokenizer."
+        if context_method["trust"] == "banked"
+        else "ctx_tokens_approx is projected from split() word count."
+    )
     lines = [
         f"macmaxx kv-sweep result: {result.path}",
         f"model: {payload['model']}",
         f"backend: {payload['backend']}",
-        "ctx_tokens_approx is approximate: tokens ~= split() word count.",
+        context_line,
         f"PROJECTED: {payload['honesty']['projected_warm_note']}",
         str(payload["honesty"]["measured_tps_note"]),
         "",
@@ -476,17 +514,21 @@ def _run_level(
     iterations: int,
     n_predict: int,
 ) -> dict[str, Any]:
-    prompt = build_context_prompt(level)
-    prompt_word_count = len(prompt.split())
+    context = _measure_context(backend, model, build_context_prompt(level))
     samples: list[BenchSample] = []
     try:
-        for _ in range(iterations):
+        for iteration in range(iterations):
+            prompt = build_context_prompt(
+                level,
+                seed=_prompt_seed_for_iteration(backend.name, level, iteration),
+            )
+            context = _measure_context(backend, model, prompt)
             sample = backend.run_decode(model, prompt, n_predict)
             if not sample.ok:
                 return _error_point(
                     backend.name,
                     level,
-                    prompt_word_count,
+                    context,
                     sample.err or "backend returned an unsuccessful sample",
                     samples,
                 )
@@ -494,28 +536,33 @@ def _run_level(
     except BackendUnavailable:
         raise
     except Exception as exc:
-        return _error_point(backend.name, level, prompt_word_count, str(exc), samples)
+        return _error_point(backend.name, level, context, str(exc), samples)
 
     stats = summarize_samples(samples)
-    return _ok_point(backend.name, level, prompt_word_count, stats, samples)
+    return _ok_point(backend.name, level, context, stats, samples)
 
 
 def _ok_point(
     backend_name: str,
     level: int,
-    prompt_word_count: int,
+    context: ContextMeasurement,
     stats: dict[str, MetricStats | None],
     samples: list[BenchSample],
 ) -> dict[str, Any]:
     prefill = _required_stats(stats, "prefill_tps")
     ttft = _required_stats(stats, "ttft_ms")
     decode = _required_stats(stats, "decode_tps")
-    prefill_tag = COLD_PREFILL_TAG if backend_name == "mlx" else "banked-prefill"
+    prefill_tag = _prefill_tag(backend_name)
     source = f"p50 over backend decode calls; {prefill_tag}; varied-word bank"
     return {
-        "ctx_tokens_approx": _tagged_number(level, "tokens", "banked", WORD_COUNT_SOURCE),
+        "ctx_tokens_approx": _tagged_number(
+            context.token_value,
+            context.token_unit,
+            context.token_trust,
+            context.token_source,
+        ),
         "prompt_word_count": _tagged_number(
-            prompt_word_count,
+            context.prompt_word_count,
             "words",
             "banked",
             "actual split() word count for generated prompt",
@@ -529,7 +576,7 @@ def _ok_point(
                 "trust": "projected",
                 "source": "requires llama-server /slots n_prompt_tokens_cache",
             },
-            "measured_tps_note": MEASURED_TPS_NOTE,
+            "measured_tps_note": _measured_tps_note(backend_name),
         },
         "prefill_tps": _tagged_number(prefill.p50, "tok/s", "banked", source),
         "ttft_ms": _tagged_number(ttft.p50, "ms", "banked", source),
@@ -542,15 +589,20 @@ def _ok_point(
 def _error_point(
     backend_name: str,
     level: int,
-    prompt_word_count: int,
+    context: ContextMeasurement,
     message: str,
     samples: list[BenchSample],
 ) -> dict[str, Any]:
-    prefill_tag = COLD_PREFILL_TAG if backend_name == "mlx" else "banked-prefill"
+    prefill_tag = _prefill_tag(backend_name)
     return {
-        "ctx_tokens_approx": _tagged_number(level, "tokens", "banked", WORD_COUNT_SOURCE),
+        "ctx_tokens_approx": _tagged_number(
+            context.token_value,
+            context.token_unit,
+            context.token_trust,
+            context.token_source,
+        ),
         "prompt_word_count": _tagged_number(
-            prompt_word_count,
+            context.prompt_word_count,
             "words",
             "banked",
             "actual split() word count for generated prompt",
@@ -564,7 +616,7 @@ def _error_point(
                 "trust": "projected",
                 "source": "requires llama-server /slots n_prompt_tokens_cache",
             },
-            "measured_tps_note": MEASURED_TPS_NOTE,
+            "measured_tps_note": _measured_tps_note(backend_name),
         },
         "prefill_tps": _tagged_number(None, "tok/s", "unavailable", "level failed"),
         "ttft_ms": _tagged_number(None, "ms", "unavailable", "level failed"),
@@ -608,6 +660,100 @@ def _ratio(point: dict[str, Any], baseline: dict[str, Any], metric: str) -> dict
     return _tagged_number(ratio, "ratio", "banked", "relative to first successful context level")
 
 
+def _measure_context(backend: Backend, model: str, prompt: str) -> ContextMeasurement:
+    prompt_word_count = len(prompt.split())
+    token_count = _count_prompt_tokens(backend, model, prompt)
+    if token_count is not None:
+        return ContextMeasurement(
+            token_value=token_count,
+            token_unit="tokens",
+            token_trust="banked",
+            token_source=TOKENIZER_CONTEXT_SOURCE,
+            prompt_word_count=prompt_word_count,
+        )
+    return ContextMeasurement(
+        token_value=prompt_word_count,
+        token_unit=WORD_COUNT_PROXY_UNIT,
+        token_trust="projected",
+        token_source=WORD_COUNT_SOURCE,
+        prompt_word_count=prompt_word_count,
+    )
+
+
+def _count_prompt_tokens(backend: Backend, model: str, prompt: str) -> int | None:
+    if backend.name == "mlx":
+        return _count_mlx_prompt_tokens(model, prompt)
+
+    counter = getattr(backend, "count_prompt_tokens", None)
+    if not callable(counter):
+        return None
+    try:
+        token_count = cast(Callable[[str, str], int], counter)(model, prompt)
+        if token_count <= 0:
+            return None
+    except Exception:
+        return None
+    return token_count
+
+
+def _count_mlx_prompt_tokens(model: str, prompt: str) -> int | None:
+    model_path = _resolve_mlx_model_path(model)
+    if model_path is None:
+        return None
+
+    try:
+        tokenizer = _load_mlx_tokenizer(model_path)
+        encode = getattr(tokenizer, "encode", None)
+        if not callable(encode):
+            return None
+        token_count = len(encode(prompt))
+        if token_count <= 0:
+            return None
+    except Exception:
+        return None
+    return token_count
+
+
+def _resolve_mlx_model_path(model: str) -> Path | None:
+    try:
+        model_path = locate_model(model).path
+    except Exception:
+        return None
+    if not model_path.is_dir():
+        return None
+    return model_path
+
+
+def _load_mlx_tokenizer(model_path: Path) -> Any:
+    mlx_utils = importlib.import_module("mlx_lm.utils")
+    load_tokenizer = getattr(mlx_utils, "load_tokenizer", None)
+    if not callable(load_tokenizer):
+        raise AttributeError("mlx_lm.utils.load_tokenizer is unavailable")
+    return load_tokenizer(model_path)
+
+
+def _all_context_counts_are_banked(points: list[dict[str, Any]]) -> bool:
+    return all(point["ctx_tokens_approx"]["trust"] == "banked" for point in points)
+
+
+def _prompt_seed_for_iteration(backend_name: str, level: int, iteration: int) -> int:
+    if backend_name == "mlx":
+        return level
+    return (level * 1_000_003) + iteration
+
+
+def _prefill_tag(backend_name: str) -> str:
+    if backend_name == "mlx":
+        return COLD_PREFILL_TAG
+    return SERVER_PREFILL_TAG
+
+
+def _measured_tps_note(backend_name: str) -> str:
+    if backend_name == "mlx":
+        return MEASURED_TPS_NOTE
+    return SERVER_MEASURED_TPS_NOTE
+
+
 def _sample_payload(sample: BenchSample, prefill_tag: str) -> dict[str, Any]:
     source = f"backend decode call; {prefill_tag}; varied-word bank"
     return {
@@ -635,7 +781,7 @@ def _point_number(point: dict[str, Any], key: str) -> float | int | None:
 def _tagged_number(
     value: float | int | None,
     unit: str,
-    trust: Literal["banked", "unavailable"],
+    trust: Literal["banked", "projected", "unavailable"],
     source: str,
 ) -> dict[str, Any]:
     return {"value": value, "unit": unit, "trust": trust, "source": source}

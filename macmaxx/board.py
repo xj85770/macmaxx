@@ -188,7 +188,6 @@ def _row_from_foreign(data: dict[str, Any], path: Path) -> LeaderboardRow | None
     backend = _first_clean_scalar(data, ("backend", "engine"), "foreign")
     quant = _first_clean_scalar(data, ("quant",), infer_quant(model))
     box = _first_clean_scalar(data, ("box", "host"), "unknown")
-    trust = "banked" if data.get("trust") == "banked" else "foreign-unverified"
     return LeaderboardRow(
         model=model,
         backend=backend or "foreign",
@@ -200,7 +199,7 @@ def _row_from_foreign(data: dict[str, Any], path: Path) -> LeaderboardRow | None
         peak_wired_mem_gb=_first_number(data, ("peak_wired_mem_gb", "peak_mem_gb")),
         energy_j_per_token=None,
         energy_trust="projected",
-        trust=trust,
+        trust="foreign-unverified",
         source=str(path),
     )
 

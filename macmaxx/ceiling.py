@@ -11,11 +11,15 @@ from typing import Any, BinaryIO, cast
 
 from macmaxx.bench import runs_root
 
-PHYSICS_FLOOR_PATH = Path("/Users/kingme/.claude/skills/kingship/scripts/physics-floor.py")
-MEMBW_READ_SOURCE = Path("/Users/kingme/.claude/skills/kingship/scripts/membw_read.c")
-GGUF_META_PATH = Path("/Users/kingme/.claude/skills/kingship/scripts/gguf-meta.py")
+SHED_SCRIPTS_DIR = Path.home() / ".claude" / "skills" / "kingship" / "scripts"
+PHYSICS_FLOOR_PATH = SHED_SCRIPTS_DIR / "physics-floor.py"
+MEMBW_READ_SOURCE = SHED_SCRIPTS_DIR / "membw_read.c"
+GGUF_META_PATH = SHED_SCRIPTS_DIR / "gguf-meta.py"
 DEFAULT_BW_GBPS = 287.0
-DEFAULT_BW_SOURCE = "banked: membw_read M5"
+DEFAULT_BW_SOURCE = (
+    "projected: DEFAULT_BW_GBPS compile-time fallback; "
+    "gate: run --measure-bw on the matching compute path"
+)
 CPU_BW_PROXY_SOURCE = (
     "projected: CPU-read proxy (membw_read); GPU/Metal read bw unmeasured "
     "\u2014 gate: measure Metal bandwidth"
@@ -345,14 +349,14 @@ def resolve_bandwidth(
         if bw_gbps <= 0:
             raise CeilingError("--bw must be greater than 0")
         source = (
-            "banked: user-supplied GPU read bandwidth (--bw-path gpu)"
+            "user-supplied GPU read bandwidth (--bw-path gpu)"
             if bw_path == "gpu"
-            else "banked: user-supplied CPU read bandwidth (--bw-path cpu)"
+            else "user-supplied CPU read bandwidth (--bw-path cpu)"
         )
-        bandwidth = TaggedNumber(bw_gbps, "GB/s", "banked", source)
+        bandwidth = TaggedNumber(bw_gbps, "GB/s", "user-supplied", source)
         bandwidth_path = bw_path
     else:
-        bandwidth = TaggedNumber(DEFAULT_BW_GBPS, "GB/s", "banked", DEFAULT_BW_SOURCE)
+        bandwidth = TaggedNumber(DEFAULT_BW_GBPS, "GB/s", "projected", DEFAULT_BW_SOURCE)
         bandwidth_path = "cpu"
 
     if backend in GPU_BACKENDS and bandwidth_path != "gpu":
@@ -361,6 +365,7 @@ def resolve_bandwidth(
 
 
 def measure_read_bandwidth(cache_dir: Path | None = None) -> float:
+    _require_shed_script(MEMBW_READ_SOURCE)
     cache_root = _cache_dir() if cache_dir is None else cache_dir
     cache_root.mkdir(parents=True, exist_ok=True)
     binary = cache_root / "membw_read"
@@ -393,6 +398,7 @@ def run_physics_floor(
     routed_gb: float,
     bw_gbps: float,
 ) -> PhysicsResult:
+    _require_shed_script(PHYSICS_FLOOR_PATH)
     proc = subprocess.run(
         [
             "python3",
@@ -604,6 +610,7 @@ def _config_moe_metadata(model_dir: Path) -> MoeMetadata | None:
 
 
 def _gguf_moe_metadata(weight_files: tuple[Path, ...]) -> MoeMetadata | None:
+    _require_shed_script(GGUF_META_PATH)
     proc = subprocess.run(
         ["python3", str(GGUF_META_PATH), *[str(path) for path in weight_files]],
         capture_output=True,
@@ -621,6 +628,11 @@ def _gguf_moe_metadata(weight_files: tuple[Path, ...]) -> MoeMetadata | None:
         experts_per_tok=int(match.group(2)),
         source=f"gguf-meta.py: {GGUF_META_PATH}",
     )
+
+
+def _require_shed_script(path: Path) -> None:
+    if not path.is_file():
+        raise CeilingError(f"required shed script missing: {path}")
 
 
 def _first_positive_int(data: dict[str, Any], keys: tuple[str, ...]) -> int | None:

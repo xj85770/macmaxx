@@ -16,6 +16,7 @@ from macmaxx.bench import (
 from macmaxx.board import build_leaderboard
 from macmaxx.ceiling import print_ceiling_human, run_ceiling
 from macmaxx.hardware import detect_hardware
+from macmaxx.kvsweep import parse_levels, print_kv_sweep_human, run_kv_sweep
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -84,8 +85,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ceiling.set_defaults(handler=_handle_ceiling)
 
+    kv_sweep = subparsers.add_parser(
+        "kv-sweep",
+        parents=[json_parent],
+        help="run a context-length degradation sweep",
+    )
+    kv_sweep.add_argument(
+        "--model",
+        required=True,
+        help="local path or already-cached Hugging Face model id",
+    )
+    kv_sweep.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    kv_sweep.add_argument(
+        "--levels",
+        required=True,
+        type=parse_levels,
+        help="comma-separated tokens",
+    )
+    kv_sweep.add_argument("-n", "--iterations", type=int, default=2, help="timed iterations")
+    kv_sweep.set_defaults(handler=_handle_kv_sweep)
+
     for name, iteration in (
-        ("kv-sweep", 2),
         ("sstream", 3),
         ("econ", 3),
         ("skill", 3),
@@ -177,6 +197,25 @@ def _handle_ceiling(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         print(print_ceiling_human(result))
+    return 0
+
+
+def _handle_kv_sweep(args: argparse.Namespace) -> int:
+    try:
+        result = run_kv_sweep(
+            backend=backend_for_name(args.backend, model=args.model),
+            model=args.model,
+            levels=args.levels,
+            iterations=args.iterations,
+        )
+    except Exception as exc:
+        print(f"kv-sweep failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.payload, indent=2, sort_keys=True))
+    else:
+        print(print_kv_sweep_human(result))
     return 0
 
 

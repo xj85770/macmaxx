@@ -17,6 +17,7 @@ from macmaxx.board import build_leaderboard
 from macmaxx.ceiling import print_ceiling_human, run_ceiling
 from macmaxx.hardware import detect_hardware
 from macmaxx.kvsweep import parse_levels, print_kv_sweep_human, run_kv_sweep
+from macmaxx.sstream import print_sstream_human, run_sstream
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -85,6 +86,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ceiling.set_defaults(handler=_handle_ceiling)
 
+    sstream = subparsers.add_parser(
+        "sstream",
+        parents=[json_parent],
+        help="compute SSD-stream inference ceiling",
+    )
+    sstream.add_argument(
+        "--model",
+        required=True,
+        help="local path or already-cached Hugging Face model id",
+    )
+    sstream.add_argument("--backend", default="mlx", choices=["mlx"], help="backend adapter")
+    sstream.add_argument(
+        "--nvme-path",
+        help="NVMe path to benchmark when --measure-nvme is used",
+    )
+    nvme_group = sstream.add_mutually_exclusive_group()
+    nvme_group.add_argument("--nvme-bw", type=float, help="NVMe sequential read bandwidth in GB/s")
+    nvme_group.add_argument(
+        "--measure-nvme",
+        action="store_true",
+        help="run a sequential read benchmark under --nvme-path",
+    )
+    sstream.add_argument(
+        "--ram-gb",
+        type=float,
+        help="RAM budget in GB; defaults to 0.85 * detected unified RAM",
+    )
+    sstream.set_defaults(handler=_handle_sstream)
+
     kv_sweep = subparsers.add_parser(
         "kv-sweep",
         parents=[json_parent],
@@ -105,11 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     kv_sweep.add_argument("-n", "--iterations", type=int, default=2, help="timed iterations")
     kv_sweep.set_defaults(handler=_handle_kv_sweep)
 
-    for name, iteration in (
-        ("sstream", 3),
-        ("econ", 3),
-        ("skill", 3),
-    ):
+    for name, iteration in (("econ", 3), ("skill", 3)):
         stub = subparsers.add_parser(
             name,
             parents=[json_parent],
@@ -197,6 +223,27 @@ def _handle_ceiling(args: argparse.Namespace) -> int:
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     else:
         print(print_ceiling_human(result))
+    return 0
+
+
+def _handle_sstream(args: argparse.Namespace) -> int:
+    try:
+        result = run_sstream(
+            model=args.model,
+            backend=args.backend,
+            nvme_path=args.nvme_path,
+            nvme_bw_gbps=args.nvme_bw,
+            measure_nvme=args.measure_nvme,
+            ram_gb=args.ram_gb,
+        )
+    except Exception as exc:
+        print(f"sstream failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(print_sstream_human(result))
     return 0
 
 

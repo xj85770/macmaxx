@@ -1,0 +1,148 @@
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from macmaxx import sstream
+from macmaxx.ceiling import (
+    ModelReadEstimate,
+    PhysicsResult,
+    TaggedNumber,
+    parse_physics_ceiling_tps,
+)
+from macmaxx.sstream import (
+    NvmeReadMeasurement,
+    estimate_streaming_model,
+    print_sstream_human,
+    run_sstream,
+)
+
+
+def test_streaming_model_math() -> None:
+    estimate = estimate_streaming_model(total_gb=100.0, active_gb=20.0, ram_budget_gb=60.0)
+
+    assert estimate.resident_gb == 60.0
+    assert estimate.overflow_gb == 40.0
+    assert estimate.overflow_fraction == 0.4
+    assert estimate.streamed_gb_per_token == 8.0
+    assert not estimate.fits_in_ram
+
+
+def test_fits_in_ram_prints_message_and_emits_no_stream_number(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    model_dir = tmp_path / "dense-model"
+    model_dir.mkdir()
+    _write_safetensors(model_dir / "model.safetensors", {"model.embed_tokens.weight": 100})
+
+    def fail_physics(**kwargs) -> PhysicsResult:  # type: ignore[no-untyped-def]
+        raise AssertionError(f"physics should not run for RAM-resident models: {kwargs}")
+
+    monkeypatch.setattr(sstream, "run_physics_floor", fail_physics)
+
+    result = run_sstream(str(model_dir), ram_gb=1.0, nvme_bw_gbps=99.0)
+    human = print_sstream_human(result)
+    payload = result.to_dict()
+
+    assert "fits in RAM" in human
+    assert "not disk-bound; see `macmaxx ceiling`" in human
+    assert "stream_ceiling_tps" not in human
+    assert "stream_ceiling_tps" not in payload
+    assert "nvme_bw" not in payload
+
+
+def test_nvme_bw_tag_is_projected_by_default_and_banked_only_when_measured(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(sstream, "analyze_model", lambda *args, **kwargs: _model_read(tmp_path))
+    monkeypatch.setattr(
+        sstream,
+        "run_physics_floor",
+        lambda **kwargs: PhysicsResult(12.3, "Physics CEILING = 12.3 t/s max"),
+    )
+    monkeypatch.setattr(
+        sstream,
+        "measure_nvme_read_bandwidth",
+        lambda path: NvmeReadMeasurement(7.5, path, 100, 1.0, "banked: test measurement"),
+    )
+
+    default = run_sstream("model", ram_gb=50.0)
+    measured = run_sstream("model", ram_gb=50.0, measure_nvme=True, nvme_path=str(tmp_path))
+
+    assert default.nvme_bw is not None
+    assert default.nvme_bw.value == 6.0
+    assert default.nvme_bw.trust == "projected"
+    assert default.stream_ceiling_tps is not None
+    assert default.stream_ceiling_tps.trust == "projected"
+    assert measured.nvme_bw is not None
+    assert measured.nvme_bw.value == 7.5
+    assert measured.nvme_bw.trust == "banked"
+    assert measured.stream_ceiling_tps is not None
+    assert measured.stream_ceiling_tps.trust == "banked"
+
+
+def test_sstream_feeds_streamed_weights_to_physics_floor(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:  # type: ignore[no-untyped-def]
+    captured: dict[str, float] = {}
+
+    def fake_physics(**kwargs) -> PhysicsResult:  # type: ignore[no-untyped-def]
+        captured.update(kwargs)
+        stdout = """
+Physics CEILING (memory-bound decode throughput): 6 GB/s / 8 GB/tok = 0.75 t/s max
+"""
+        return PhysicsResult(parse_physics_ceiling_tps(stdout), stdout)
+
+    monkeypatch.setattr(sstream, "analyze_model", lambda *args, **kwargs: _model_read(tmp_path))
+    monkeypatch.setattr(sstream, "run_physics_floor", fake_physics)
+
+    result = run_sstream("model", ram_gb=60.0, nvme_bw_gbps=6.0)
+
+    assert captured == {
+        "active_gb": 8.0,
+        "hot_gb": 0.0,
+        "routed_gb": 8.0,
+        "bw_gbps": 6.0,
+    }
+    assert result.stream_ceiling_tps is not None
+    assert result.stream_ceiling_tps.value == pytest.approx(0.75)
+    assert result.inverse_table[0].streamable_gb_per_token.value == pytest.approx(0.6)
+
+
+def _model_read(tmp_path: Path) -> ModelReadEstimate:
+    model_path = tmp_path / "model"
+    model_path.mkdir(exist_ok=True)
+    weight_path = model_path / "weights.safetensors"
+    weight_path.touch()
+    return ModelReadEstimate(
+        model="model",
+        backend="mlx",
+        path=model_path,
+        searched_paths=(model_path,),
+        weight_format="safetensors",
+        weight_files=(weight_path,),
+        total_gb=TaggedNumber(100.0, "GB", "banked", "test"),
+        hot_gb=TaggedNumber(12.0, "GB", "projected", "test"),
+        routed_gb=TaggedNumber(8.0, "GB", "projected", "test"),
+        active_gb=TaggedNumber(20.0, "GB", "projected", "test"),
+        moe=None,
+        note=None,
+    )
+
+
+def _write_safetensors(path: Path, tensors: dict[str, int]) -> None:
+    header: dict[str, object] = {}
+    offset = 0
+    for name, byte_size in tensors.items():
+        header[name] = {
+            "dtype": "U8",
+            "shape": [byte_size],
+            "data_offsets": [offset, offset + byte_size],
+        }
+        offset += byte_size
+    header_bytes = json.dumps(header).encode("utf-8")
+    path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + (b"\0" * offset))
